@@ -10,7 +10,7 @@ Môi trường staging dùng một Firebase project thử, một Cloudflare Work
 
 ```sh
 npx firebase-tools login
-npx firebase-tools deploy --only firestore:rules,firestore:indexes --project YOUR_STAGING_PROJECT
+npx firebase-tools deploy --only auth,firestore:rules,firestore:indexes --project YOUR_STAGING_PROJECT
 npm run admin:init -- YOUR_STAGING_PROJECT YOUR_ADMIN_EMAIL "Quản trị WorkSync"
 ```
 
@@ -22,13 +22,13 @@ npm run admin:init -- YOUR_STAGING_PROJECT YOUR_ADMIN_EMAIL "Quản trị WorkSy
 
 ```sh
 npx wrangler login
-npx wrangler pages project create YOUR_PAGES_PROJECT --production-branch staging
+npx wrangler pages project create YOUR_PAGES_PROJECT --production-branch staging --force
 npx wrangler secret put GOOGLE_SERVICE_EMAIL --config apps/api/wrangler.toml --env staging
 npx wrangler secret put GOOGLE_PRIVATE_KEY --config apps/api/wrangler.toml --env staging
 npx wrangler secret put DEVICE_HMAC_KEY --config apps/api/wrangler.toml --env staging
 ```
 
-Private key được nhập vào prompt Wrangler. Với môi trường CI, tạo API token riêng cho Cloudflare Account dùng thử với quyền **Workers Scripts Edit** và **Cloudflare Pages Edit**. Lưu token trong repository secret `CLOUDFLARE_STAGING_TOKEN`.
+Private key được nhập vào prompt Wrangler. Với môi trường CI, tạo API token riêng cho Cloudflare Account dùng thử với quyền **Workers Scripts Edit** và **Cloudflare Pages Edit**. Chọn **Start from scratch → Start with an Account policy**, chọn đúng Cloudflare account và tìm hai nhóm quyền ở chế độ **Write** hoặc **Edit**. Lưu token trong repository secret `CLOUDFLARE_STAGING_TOKEN`.
 
 ## GitHub Actions
 
