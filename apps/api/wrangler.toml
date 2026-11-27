@@ -1,0 +1,63 @@
+name = "worksync-api"
+main = "src/index.ts"
+compatibility_date = "2025-11-01"
+workers_dev = false
+
+[env.development]
+name = "worksync-api-dev"
+workers_dev = false
+[env.development.vars]
+APP_ENV = "development"
+WEB_ORIGIN = "http://localhost:5173"
+RP_ID = "localhost"
+API_ORIGIN = "http://localhost:8787"
+FIREBASE_PROJECT_ID = "worksync-dev"
+[[env.development.ratelimits]]
+name = "API_LIMIT"
+namespace_id = "11001"
+simple = { limit = 90, period = 60 }
+[[env.development.ratelimits]]
+name = "SENSITIVE_LIMIT"
+namespace_id = "11002"
+simple = { limit = 18, period = 60 }
+
+[env.staging]
+name = "worksync-api-staging"
+workers_dev = true
+preview_urls = false
+[env.staging.vars]
+APP_ENV = "staging"
+[[env.staging.ratelimits]]
+name = "API_LIMIT"
+namespace_id = "11021"
+simple = { limit = 90, period = 60 }
+[[env.staging.ratelimits]]
+name = "SENSITIVE_LIMIT"
+namespace_id = "11022"
+simple = { limit = 18, period = 60 }
+[env.staging.triggers]
+crons = ["19 19 * * *"]
+
+[env.production]
+name = "worksync-api"
+workers_dev = false
+preview_urls = false
+[env.production.vars]
+APP_ENV = "production"
+WEB_ORIGIN = "https://worksync.example.com"
+API_ORIGIN = "https://api.worksync.example.com"
+RP_ID = "worksync.example.com"
+FIREBASE_PROJECT_ID = "replace-project-id"
+[[env.production.routes]]
+pattern = "api.worksync.example.com"
+custom_domain = true
+[[env.production.ratelimits]]
+name = "API_LIMIT"
+namespace_id = "11011"
+simple = { limit = 90, period = 60 }
+[[env.production.ratelimits]]
+name = "SENSITIVE_LIMIT"
+namespace_id = "11012"
+simple = { limit = 18, period = 60 }
+[env.production.triggers]
+crons = ["19 19 * * *"]

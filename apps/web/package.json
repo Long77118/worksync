@@ -1,0 +1,11 @@
+{
+  "name": "@worksync/web",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "dev:demo": "vite --mode demo",
+    "build": "vite build --mode production && node ../../scripts/configure-pages.mjs",
+    "build:demo": "vite build --mode demo"
+  }
+}

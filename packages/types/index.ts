@@ -1,0 +1,60 @@
+export type Role = 'admin' | 'employee';
+export type DeviceState = 'pending' | 'active' | 'revoked' | 'rejected';
+export type Decision = 'pending' | 'approved' | 'rejected';
+export type Action = 'in' | 'out';
+
+export interface User {
+  id: string; name: string; email: string; role: Role; enabled: boolean; team: string;
+  createdAt: string; activeDeviceId?: string; pendingDeviceId?: string; validAfter?: number;
+  provisioning?: boolean;
+}
+export interface DeviceView {
+  id: string; userId: string; label: string; state: DeviceState; createdAt: string;
+  credentialType: 'singleDevice' | 'multiDevice'; backedUp: boolean; collision: boolean;
+}
+export interface Network {
+  id: string; name: string; cidr: string; enabled: boolean; updatedAt: string;
+}
+export interface Shift {
+  id: string; name: string; start: string; end: string; graceMinutes: number;
+}
+export interface Assignment {
+  id: string; userId: string; shiftId: string; date: string; name: string;
+  startsAt: string; endsAt: string; graceMinutes: number;
+}
+export interface Attendance {
+  id: string; userId: string; date: string; assignmentId: string; shiftName: string;
+  startsAt: string; endsAt: string; graceMinutes: number; checkIn: string; checkOut: string | null;
+  workedMinutes: number; lateMinutes: number; earlyMinutes: number; overtimeMinutes: number;
+  adjusted?: boolean;
+}
+export interface DeviceRequest {
+  id: string; deviceId: string; userId: string; reason: string; createdAt: string; status: Decision;
+  decidedAt?: string; decisionReason?: string;
+}
+export interface AttendanceRequest {
+  id: string; userId: string; date: string; checkIn: string; checkOut: string | null;
+  reason: string; createdAt: string; status: Decision; decidedAt?: string; decisionReason?: string;
+}
+export interface Audit {
+  id: string; actor: string; action: string; target: string; at: string; detail: string;
+}
+export interface Settings { workplaceName: string; address: string }
+export interface Session {
+  user: User; now: string; device: DeviceView | null; deviceAccess: boolean;
+  networkAllowed: boolean; networkName: string | null; workplaceName: string;
+  deviceIssue?: 'fingerprint_changed' | 'device_required';
+}
+export interface EmployeeHome {
+  assignments: Assignment[]; records: Attendance[]; action: Action | null;
+  currentAssignment: Assignment | null;
+}
+export interface Dashboard {
+  staff: User[]; attendance: Attendance[]; assignments: Assignment[];
+  devices: DeviceView[]; deviceRequests: DeviceRequest[]; attendanceRequests: AttendanceRequest[];
+  audits: Audit[]; networks: Network[]; shifts: Shift[]; settings: Settings;
+}
+export interface AdminSnapshot extends Dashboard {
+  sourceIp: string | null;
+  networkHistory?: Audit[];
+}

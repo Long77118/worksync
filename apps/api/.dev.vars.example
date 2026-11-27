@@ -1,0 +1,6 @@
+# Use .dev.vars.development locally, wrangler secrets in production.
+GOOGLE_SERVICE_EMAIL=
+GOOGLE_PRIVATE_KEY=
+DEVICE_HMAC_KEY=
+# Local only, explicit fixed source address. Ignored in production.
+DEV_SOURCE_IP=127.0.0.1

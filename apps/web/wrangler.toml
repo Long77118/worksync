@@ -1,0 +1,3 @@
+name = "worksync-web"
+pages_build_output_dir = "./dist/production"
+compatibility_date = "2025-11-01"

@@ -1,0 +1,268 @@
+import type { z } from 'zod';
+import type {
+  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, Settings, Shift, User,
+} from '../../../packages/types';
+import { assignmentFor, assignmentKey, calculate, dayOffset, instant, requestedTimesFit } from '../../../packages/shared/attendance';
+import type { adjustmentForm, assignmentForm, decisionForm, employeeForm, employeeUpdate, networkForm, shiftForm } from '../../../packages/validation';
+import { audit, currentActor, dated, defaultSettings, settingsPath } from './records';
+import { changeAccount, createAccount, lookupAccount, type Actor } from './identity';
+import { deviceRequestPath, deviceView, retire } from './device';
+import { matchNetwork, NETWORK_PATH, networkPolicy, normalizeCidr } from './network';
+import { digest } from './crypto';
+import { AppError, conflict, iso, must } from './http';
+import type { Device, Env } from './models';
+import { eq, lt, type Database, type Transaction, type Query } from './store';
+
+const userPath = (uid: string) => 'users/' + uid;
+const shiftPath = (id: string) => 'shifts/' + id;
+const assignmentPath = (uid: string, date: string) => 'shiftAssignments/' + assignmentKey(uid, date);
+const requestPath = (id: string) => 'attendanceRequests/' + id;
+const devicePath = (id: string) => 'devices/' + id;
+const publicUser = ({ id, name, email, role, enabled, team, createdAt }: User): User => ({ id, name, email, role, enabled, team, createdAt });
+
+export async function snapshot(db: Database, range: { from: string; to: string }, sourceIp: string | null): Promise<AdminSnapshot> {
+  const [users, attendance, assignments, recentDevices, recentDeviceRequests, recentAttendanceRequests, audits, networks, shifts, settings,
+    activeDevices, pendingDevices, pendingDeviceRequests, pendingAttendanceRequests, networkHistory] = await Promise.all([
+    db.query<User>('users'), dated<Attendance>(db, 'attendance', range), dated<Assignment>(db, 'shiftAssignments', range),
+    db.query<Device>('devices', { order: { field: 'createdAt', descending: true }, limit: 350 }),
+    db.query<DeviceRequest>('deviceRequests', { order: { field: 'createdAt', descending: true }, limit: 250 }),
+    db.query<AttendanceRequest>('attendanceRequests', { order: { field: 'createdAt', descending: true }, limit: 250 }),
+    db.query<Audit>('auditLogs', { order: { field: 'at', descending: true }, limit: 200 }),
+    networkPolicy(db), db.query<Shift>('shifts'), db.get<Settings>(settingsPath),
+    db.query<Device>('devices', { filters: [eq('state', 'active')] }),
+    db.query<Device>('devices', { filters: [eq('state', 'pending')] }),
+    db.query<DeviceRequest>('deviceRequests', { filters: [eq('status', 'pending')] }),
+    db.query<AttendanceRequest>('attendanceRequests', { filters: [eq('status', 'pending')] }),
+    db.query<Audit>('auditLogs', { filters: [eq('action', 'network.updated')], order: { field: 'at', descending: true }, limit: 100 }),
+  ]);
+  const unique = <T extends { id: string }>(...groups: T[][]) => [...new Map(groups.flat().map(row => [row.id, row])).values()];
+  return {
+    staff: users.filter(u => u.role === 'employee').map(publicUser), attendance, assignments,
+    devices: unique(pendingDevices, activeDevices, recentDevices).map(deviceView),
+    deviceRequests: unique(pendingDeviceRequests, recentDeviceRequests),
+    attendanceRequests: unique(pendingAttendanceRequests, recentAttendanceRequests),
+    audits, networks, shifts, settings: settings ?? defaultSettings, sourceIp, networkHistory,
+  };
+}
+export function securityHistory(db: Database, range: { from: string; to: string }) {
+  const options: Query = {
+    filters: [{ field: 'at', op: 'GREATER_THAN_OR_EQUAL', value: instant(range.from, '00:00') },
+      lt('at', instant(dayOffset(range.to, 1), '00:00'))],
+    order: { field: 'at', descending: true }, limit: 1000,
+  };
+  return db.query<Audit>('auditLogs', options);
+}
+export async function addEmployee(env: Env, db: Database, actor: Actor, input: z.infer<typeof employeeForm>) {
+  const id = 'ws_' + (await digest(input.email)).slice(0, 40);
+  const user = await db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const old = await tx.get<User>(userPath(id));
+    if (old && (!old.provisioning || old.role !== 'employee' || old.email !== input.email)) throw conflict('Email đã có trong WorkSync.');
+    if (old) return old;
+    const row: User = { id, name: input.name, team: input.team, email: input.email,
+      enabled: false, role: 'employee', provisioning: true, createdAt: iso() };
+    tx.set(userPath(id), row, true);
+    audit(tx, actor.user.id, 'employee.provisioning', id);
+    return row;
+  });
+  const existingAccount = await lookupAccount(env, id);
+  if (existingAccount && existingAccount.email !== input.email) throw conflict('Không thể liên kết tài khoản Firebase này.');
+  if (!existingAccount) {
+    try {
+      await createAccount(env, user, input.password);
+    } catch (error) {
+      const existing = await lookupAccount(env, id);
+      if (!existing || existing.email !== input.email) {
+        if (error instanceof AppError && error.status === 409) {
+          await db.transaction(async tx => {
+            const staged = await tx.get<User>(userPath(id));
+            if (staged?.provisioning) tx.delete(userPath(id));
+          });
+        }
+        throw error;
+      }
+    }
+  }
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const staged = must(await tx.get<User>(userPath(id)));
+    if (!staged.provisioning) return publicUser(staged);
+    const ready = { ...staged, provisioning: false, enabled: true };
+    tx.set(userPath(id), ready);
+    audit(tx, actor.user.id, 'employee.created', id);
+    return publicUser(ready);
+  });
+}
+
+type EmployeeState = User & { pendingEnabled?: boolean; accountOp?: string };
+export async function updateEmployee(env: Env, db: Database, actor: Actor, uid: string, input: z.infer<typeof employeeUpdate>) {
+  const staged = await db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const row = must(await tx.get<EmployeeState>(userPath(uid)));
+    if (row.role !== 'employee' || row.provisioning) throw conflict('Không thể chỉnh sửa tài khoản này tại đây.');
+    if (row.accountOp && row.pendingEnabled !== input.enabled) throw conflict('Cần hoàn tất thay đổi trạng thái đang chờ trước.');
+    if (row.accountOp) return row;
+    const changed = row.enabled !== input.enabled;
+    const next = { ...row, name: input.name, team: input.team,
+      enabled: changed ? false : row.enabled, pendingEnabled: changed ? input.enabled : undefined,
+      accountOp: changed ? crypto.randomUUID() : undefined,
+      validAfter: changed && !input.enabled ? Math.floor(Date.now() / 1000) + 1 : row.validAfter,
+    };
+    tx.set(userPath(uid), next);
+    audit(tx, actor.user.id, changed ? 'employee.status_started' : 'employee.updated', uid);
+    return next;
+  });
+  if (!staged.accountOp) return publicUser(staged);
+  try {
+    await changeAccount(env, uid, !input.enabled, !input.enabled ? staged.validAfter : undefined);
+  } catch {
+    throw new AppError(503, 'ACCOUNT_SYNC', 'Chưa đồng bộ được trạng thái với Firebase. Lưu lại cùng trạng thái để thử lại.');
+  }
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const latest = must(await tx.get<EmployeeState>(userPath(uid)));
+    if (latest.accountOp !== staged.accountOp) return publicUser(latest);
+    const next = { ...latest, name: input.name, team: input.team, enabled: input.enabled, pendingEnabled: undefined, accountOp: undefined };
+    tx.set(userPath(uid), next);
+    audit(tx, actor.user.id, input.enabled ? 'employee.enabled' : 'employee.disabled', uid);
+    return publicUser(next);
+  });
+}
+
+export async function reviewDevice(db: Database, actor: Actor, id: string, input: z.infer<typeof decisionForm>) {
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const request = must(await tx.get<DeviceRequest>(deviceRequestPath(id)));
+    const target = must(await tx.get<Device>(devicePath(request.deviceId)));
+    const employee = must(await tx.get<User>(userPath(request.userId)));
+    if (request.status !== 'pending' || target.state !== 'pending' || employee.pendingDeviceId !== target.id) throw conflict('Yêu cầu đã được xử lý.');
+    if (input.approve && !employee.enabled) throw conflict('Cần bật tài khoản nhân viên trước khi duyệt thiết bị.');
+    const previous = employee.activeDeviceId ? await tx.get<Device>(devicePath(employee.activeDeviceId)) : null;
+    const now = iso();
+    const decision = { ...request, status: input.approve ? 'approved' : 'rejected', decidedAt: now, decisionReason: input.reason };
+    if (input.approve) {
+      if (previous?.state === 'active') {
+        await retire(tx, previous, 'revoked', now);
+        audit(tx, actor.user.id, 'device.replaced', previous.id, target.id);
+      }
+      tx.set(devicePath(target.id), { ...target, state: 'active' });
+    } else await retire(tx, target, 'rejected', now);
+    tx.set(userPath(employee.id), { ...employee, activeDeviceId: input.approve ? target.id : employee.activeDeviceId, pendingDeviceId: undefined });
+    tx.set(deviceRequestPath(id), decision);
+    audit(tx, actor.user.id, input.approve ? 'device.approved' : 'device.rejected', id, input.reason);
+    return decision;
+  });
+}
+export async function revokeDevice(db: Database, actor: Actor, id: string, reason: string) {
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const device = must(await tx.get<Device>(devicePath(id)));
+    const employee = must(await tx.get<User>(userPath(device.userId)));
+    if (device.state !== 'active' || employee.activeDeviceId !== id) throw conflict('Thiết bị này không còn hoạt động.');
+    await retire(tx, device, 'revoked', iso());
+    tx.set(userPath(employee.id), { ...employee, activeDeviceId: undefined });
+    audit(tx, actor.user.id, 'device.revoked', id, reason);
+    return { ok: true };
+  });
+}
+
+export async function saveNetwork(db: Database, actor: Actor, input: z.infer<typeof networkForm>, id: string, source: string | null) {
+  const cidr = normalizeCidr(input.cidr || must(source, 'Không nhận được IP từ Cloudflare.'));
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const networks = await networkPolicy(tx);
+    const previous = networks.find(n => n.id === id);
+    if (!previous && networks.length >= 100) throw conflict('Đã đạt giới hạn 100 mạng làm việc.');
+    if (input.enabled && networks.some(n => n.id !== id && n.cidr === cidr && n.enabled)) throw conflict('Mạng này đã có trong danh sách được phép.');
+    const row = { id, name: input.name, cidr, enabled: input.enabled, updatedAt: iso() };
+    tx.set(NETWORK_PATH, { networks: [...networks.filter(n => n.id !== id), row] });
+    audit(tx, actor.user.id, 'network.updated', id,
+      [previous ? previous.name + ' ' + previous.cidr + ' ' + (previous.enabled ? 'bật' : 'tắt') : '', row.name + ' ' + row.cidr + ' ' + (row.enabled ? 'bật' : 'tắt')].filter(Boolean).join(' → '));
+    return { network: row, currentNetwork: matchNetwork(source, [row]) };
+  });
+}
+export function saveShift(db: Database, actor: Actor, id: string, input: z.infer<typeof shiftForm>) {
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const row = { ...input, id };
+    tx.set(shiftPath(id), row);
+    audit(tx, actor.user.id, 'shift.saved', id, input.name);
+    return row;
+  });
+}
+export function assignShift(db: Database, actor: Actor, input: z.infer<typeof assignmentForm>) {
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const [user, shift, prev, next, existing, row] = await Promise.all([
+      tx.get<User>(userPath(input.userId)), tx.get<Shift>(shiftPath(input.shiftId)),
+      tx.get<Assignment>(assignmentPath(input.userId, dayOffset(input.date, -1))),
+      tx.get<Assignment>(assignmentPath(input.userId, dayOffset(input.date, 1))),
+      tx.get<Assignment>(assignmentPath(input.userId, input.date)),
+      tx.get<Attendance>('attendance/' + assignmentKey(input.userId, input.date)),
+    ]);
+    if (user?.role !== 'employee' || !user.enabled) throw conflict('Chỉ phân ca cho nhân viên đang hoạt động.');
+    const assignment = assignmentFor(must(shift), input.userId, input.date);
+    if (row) throw conflict('Ca đã có bản ghi chấm công.');
+    if ((prev && prev.endsAt > assignment.startsAt) || (next && next.startsAt < assignment.endsAt)) throw conflict('Ca làm bị trùng thời gian.');
+    tx.set(assignmentPath(input.userId, input.date), assignment);
+    audit(tx, actor.user.id, existing ? 'shift.reassigned' : 'shift.assigned', assignment.id, assignment.name);
+    return assignment;
+  });
+}
+export function removeAssignment(db: Database, actor: Actor, key: string) {
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    must(await tx.get<Assignment>('shiftAssignments/' + key));
+    if (await tx.get<Attendance>('attendance/' + key)) throw conflict('Ca đã có bản ghi chấm công.');
+    tx.delete('shiftAssignments/' + key);
+    audit(tx, actor.user.id, 'shift.unassigned', key);
+    return { ok: true };
+  });
+}
+
+async function adjusted(tx: Transaction, uid: string, input: z.infer<typeof adjustmentForm>) {
+  const assignment = must(await tx.get<Assignment>(assignmentPath(uid, input.date)), 'Không có ca được phân vào ngày này.');
+  if (!requestedTimesFit(assignment, input.checkIn, input.checkOut, iso())) throw conflict('Giờ điều chỉnh nằm ngoài ca hoặc ở tương lai.');
+  return calculate(assignment, input.checkIn, input.checkOut, true);
+}
+export function directAdjust(db: Database, actor: Actor, uid: string, input: z.infer<typeof adjustmentForm>) {
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const row = await adjusted(tx, uid, input);
+    const prior = await tx.get<Attendance>('attendance/' + row.id);
+    tx.set('attendance/' + row.id, row);
+    adjustmentAudit(tx, actor.user.id, row, prior, input.reason);
+    return row;
+  });
+}
+function adjustmentAudit(tx: Transaction, actor: string, row: Attendance, prior: Attendance | null, reason: string) {
+  const times = (record: Attendance | null) => [record?.checkIn ?? '—', record?.checkOut ?? '—'].join(' / ');
+  audit(tx, actor, 'attendance.adjusted', row.id, reason + ' | ' + times(prior) + ' → ' + times(row));
+}
+export function reviewAdjustment(db: Database, actor: Actor, id: string, input: z.infer<typeof decisionForm>) {
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const request = must(await tx.get<AttendanceRequest>(requestPath(id)));
+    if (request.status !== 'pending') throw conflict('Yêu cầu đã được xử lý.');
+    if (input.approve) {
+      const row = await adjusted(tx, request.userId, request);
+      const previous = await tx.get<Attendance>('attendance/' + row.id);
+      tx.set('attendance/' + row.id, row);
+      adjustmentAudit(tx, actor.user.id, row, previous, input.reason);
+    }
+    const result = { ...request, status: input.approve ? 'approved' : 'rejected', decidedAt: iso(), decisionReason: input.reason };
+    tx.set(requestPath(id), result);
+    audit(tx, actor.user.id, 'attendance.request_' + result.status, id, input.reason);
+    return result;
+  });
+}
+export function saveSettings(db: Database, actor: Actor, settings: Settings) {
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    tx.set(settingsPath, settings);
+    audit(tx, actor.user.id, 'settings.updated', 'main');
+    return settings;
+  });
+}
+
+

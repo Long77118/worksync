@@ -1,0 +1,57 @@
+{
+  "name": "worksync",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "npm --prefix apps/web run dev",
+    "dev:api": "npm --prefix apps/api run dev",
+    "dev:demo": "npm --prefix apps/web run dev:demo",
+    "lint": "eslint . --max-warnings 0",
+    "typecheck": "tsc --noEmit",
+    "build": "npm --prefix apps/web run build && npm --prefix apps/api run build",
+    "build:demo": "npm --prefix apps/web run build:demo",
+    "test": "vitest run",
+    "test:e2e": "node scripts/e2e.mjs",
+    "admin:init": "node scripts/admin.mjs",
+    "seed": "node scripts/seed.mjs",
+    "deploy:staging": "node scripts/deploy-staging.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "@playwright/test": "^1.56.1",
+    "@types/node": "^22.15.0",
+    "eslint": "^9.39.1",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.46.2",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.168.0",
+    "@tailwindcss/vite": "~4.1.17",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "~5.1.0",
+    "tailwindcss": "~4.1.17",
+    "vite": "^7.3.8",
+    "vite-plugin-pwa": "^2.0.0",
+    "google-auth-library": "^10.5.0"
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "^13.2.2",
+    "hono": "^4.10.4",
+    "ipaddr.js": "^2.2.0",
+    "jose": "^6.1.1",
+    "zod": "^4.1.12",
+    "@fingerprintjs/fingerprintjs": "^5.0.0",
+    "@simplewebauthn/browser": "^13.2.2",
+    "@fontsource/be-vietnam-pro": "^5.2.6",
+    "lucide-react": "^0.548.0",
+    "motion": "^12.23.24",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "@firebase/app": "0.16.2",
+    "@firebase/auth": "1.13.6",
+    "fflate": "^0.8.2"
+  }
+}

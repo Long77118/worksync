@@ -1,0 +1,225 @@
+import { StrictMode, useCallback, useEffect, useState, type FormEvent } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  ArrowLeftRight, ArrowRight, CalendarClock, CheckCheck, ChevronDown, ClipboardCheck, ClipboardList, Clock3, History, House,
+  LayoutDashboard, LogOut, Menu, Moon, RefreshCw, Settings, ShieldCheck, Smartphone, Sun, UserRound, UsersRound, Wifi, X, type LucideIcon,
+} from 'lucide-react';
+import { motion, MotionConfig } from 'motion/react';
+import '@fontsource/be-vietnam-pro/400.css';
+import '@fontsource/be-vietnam-pro/500.css';
+import '@fontsource/be-vietnam-pro/600.css';
+import '@fontsource/be-vietnam-pro/700.css';
+import './style.css';
+import { errorText, loadClient, type Client, UIError } from './client';
+import { AdminPage, adminTitle } from './admin';
+import { EmployeePage, employeeTitle } from './employee';
+import { Avatar, Brand, Loading, Modal, Notice, queryDays, rangeFor, Toast, type ModalContent } from './ui';
+import type { AdminSnapshot, EmployeeHome, Session } from '../../../packages/types';
+
+type Nav = { title: string; links: [string, LucideIcon][] };
+const adminNav: Nav[] = [
+  { title: '', links: [['overview', LayoutDashboard]] },
+  { title: 'VẬN HÀNH', links: [['employees', UsersRound], ['attendance', Clock3], ['shifts', CalendarClock], ['timesheet', ClipboardList], ['approvals', ClipboardCheck]] },
+  { title: 'QUẢN TRỊ', links: [['devices', Smartphone], ['networks', Wifi], ['audit', ShieldCheck], ['settings', Settings]] },
+];
+const employeeNav: [string, LucideIcon][] = [['home', House], ['history', History], ['myDevice', Smartphone], ['profile', UserRound]];
+const demoMode = import.meta.env.MODE === 'demo';
+const storedTheme = () => { try { return localStorage.getItem('ws:theme') || 'system'; } catch { return 'system'; } };
+
+function Login({ client, notice }: { client: Client; notice?: string }) {
+  const [mode, setMode] = useState<'signin' | 'reset'>('signin');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault(); setBusy(true); setError(''); setMessage('');
+    const data = new FormData(e.currentTarget);
+    const email = String(data.get('email') ?? '').trim();
+    try {
+      if (mode === 'reset') {
+        await client.reset(email);
+        setMessage('Nếu tài khoản tồn tại, bạn sẽ nhận được email đặt lại mật khẩu.');
+      } else await client.signIn(email, String(data.get('password') ?? ''));
+    } catch (e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+  if (client.demo) return <main className="center"><Brand /><Notice>Bản demo sử dụng dữ liệu minh họa.</Notice>
+    <button className="button primary" onClick={() => client.switchRole?.('admin')}>Mở bản demo <ArrowRight size={17} /></button></main>;
+  return <main className="login-layout">
+    <div className="login-visual"><Brand /><div><span><ShieldCheck size={42} /></span><h1>Chấm công nội bộ</h1><p>Quản lý ca làm, giờ công và thiết bị của đội ngũ.</p></div></div>
+    <div className="login-main"><div className="login-form card">
+      <Brand /><h2>{mode === 'signin' ? 'Đăng nhập WorkSync' : 'Đặt lại mật khẩu'}</h2>
+      <p>{mode === 'signin' ? 'Sử dụng tài khoản do quản trị viên cấp.' : 'Nhập email công việc để nhận liên kết đặt lại.'}</p>
+      {notice && <Notice>{notice}</Notice>}
+      {!client.configured && <Notice>Ứng dụng chưa được kết nối với Firebase và API WorkSync.</Notice>}
+      <form onSubmit={submit}>
+        <label className="field">Email công việc<input name="email" type="email" autoComplete="username" required placeholder="ten@congty.vn" /></label>
+        {mode === 'signin' && <label className="field">Mật khẩu<input name="password" type="password" autoComplete="current-password" required /></label>}
+        {error && <p className="form-error" role="alert">{error}</p>}
+        {message && <p className="form-message" role="status">{message}</p>}
+        <button className="button primary" disabled={busy || !client.configured}>{busy ? 'Đang xử lý…' : mode === 'signin' ? 'Đăng nhập' : 'Gửi liên kết'} <ArrowRight size={17} /></button>
+      </form>
+      <button className="link-button" onClick={() => { setMode(mode === 'signin' ? 'reset' : 'signin'); setError(''); setMessage(''); }}>
+        {mode === 'signin' ? 'Quên mật khẩu?' : 'Quay về đăng nhập'}</button>
+    </div></div>
+  </main>;
+}
+function App() {
+  const [client, setClient] = useState<Client>();
+  const [bootError, setBootError] = useState('');
+  const [signed, setSigned] = useState<boolean>();
+  const [session, setSession] = useState<Session>();
+  const [data, setData] = useState<AdminSnapshot>();
+  const [home, setHome] = useState<EmployeeHome | null>(null);
+  const [range, setRange] = useState<{ from: string; to: string }>();
+  const [page, setPage] = useState(() => location.hash.slice(1));
+  const [theme, setTheme] = useState(storedTheme);
+  const [online, setOnline] = useState(navigator.onLine);
+  const [version, setVersion] = useState(0);
+  const [error, setError] = useState('');
+  const [modal, setModal] = useState<ModalContent>();
+  const [toast, setToast] = useState<{ message: string; error: boolean }>();
+  const [drawer, setDrawer] = useState(false);
+  const [account, setAccount] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const refresh = useCallback(() => setVersion(v => v + 1), []);
+  const closeToast = useCallback(() => setToast(undefined), []);
+  const notify = useCallback((message: string, error = false) => setToast({ message, error }), []);
+  useEffect(() => {
+    let alive = true;
+    void loadClient().then(value => { if (alive) setClient(value); }).catch(() => { if (alive) setBootError('Không thể khởi tạo WorkSync.'); });
+    return () => { alive = false; };
+  }, []);
+  useEffect(() => client?.watch(value => {
+    setSigned(value); setSession(undefined); setHome(null); setData(undefined); setRange(undefined); setError(''); setAccount(false); refresh();
+  }), [client, refresh]);
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const isDark = theme === 'dark' || (theme === 'system' && media.matches);
+      document.documentElement.dataset.theme = isDark ? 'dark' : 'light';
+      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', isDark ? '#101426' : '#F8FAFC');
+    };
+    apply();
+    try { localStorage.setItem('ws:theme', theme); } catch { /* Preference remains for this tab. */ }
+    media.addEventListener('change', apply);
+    return () => { media.removeEventListener('change', apply); };
+  }, [theme]);
+  useEffect(() => {
+    const update = () => { setOnline(navigator.onLine); if (navigator.onLine) refresh(); };
+    const hash = () => setPage(location.hash.slice(1));
+    window.addEventListener('online', update); window.addEventListener('offline', update); window.addEventListener('hashchange', hash);
+    return () => {
+      window.removeEventListener('online', update); window.removeEventListener('offline', update); window.removeEventListener('hashchange', hash);
+    };
+  }, [refresh]);
+  useEffect(() => {
+    if (!signed || !client) return;
+    let alive = true;
+    setLoading(true);
+    void (async () => {
+      try {
+        const current = await client.call<Session>('/session');
+        if (!alive) return;
+        setSession(current); setError('');
+        if (current.user.role === 'admin') {
+          const result = await client.call<AdminSnapshot>('/admin/snapshot?' + queryDays(range ?? rangeFor(current.now)));
+          if (alive) setData(result);
+        } else if (current.deviceAccess) {
+          const result = await client.call<EmployeeHome>('/employee/home');
+          if (alive) setHome(result);
+        } else setHome(null);
+      } catch (e) {
+        if (!alive) return;
+        if (e instanceof UIError && e.code === 'DEVICE_REQUIRED') { refresh(); return; }
+        if (e instanceof UIError && (e.code === 'FORBIDDEN' || e.code === 'SIGN_IN')) {
+          setData(undefined); setHome(null); setSession(undefined);
+        }
+        setError(errorText(e));
+      } finally { if (alive) setLoading(false); }
+    })();
+    return () => { alive = false; };
+  }, [version, client, signed, range, refresh]);
+  function navigate(next: string) {
+    if (next !== page && ['overview', 'attendance', 'timesheet', 'shifts'].includes(next)) setRange(undefined);
+    if (page !== next) { location.hash = next; setPage(next); window.scrollTo(0, 0); }
+    setDrawer(false); setAccount(false);
+  }
+  if (bootError) return <main className="center"><Notice>{bootError}</Notice></main>;
+  if (!client || signed === undefined) return <main className="center"><Brand /><Loading /></main>;
+  if (!signed) return <Login client={client} />;
+  if (!session && !error) return <main className="center"><Brand /><Loading /></main>;
+  if (!session) return <main className="center"><Brand /><Notice>{error}</Notice><div className="inline-actions">
+    <button className="button" onClick={refresh}>Thử lại</button><button className="button primary" onClick={() => void client.signOut().catch(e => notify(errorText(e), true))}>Đăng xuất</button></div></main>;
+
+  const admin = session.user.role === 'admin';
+  const restricted = !admin && !session.deviceAccess;
+  const adminPage = page === 'profile' || Object.hasOwn(adminTitle, page) ? (page || 'overview') : 'overview';
+  const employeePage = restricted ? 'myDevice' : Object.hasOwn(employeeTitle, page) ? page : 'home';
+  const active = admin ? adminPage : employeePage;
+  const label = admin ? adminTitle[active] ?? 'Hồ sơ' : employeeTitle[active];
+  const pending = data?.deviceRequests.filter(x => x.status === 'pending').length ?? 0;
+  const adminGroups = adminNav;
+  const links = restricted ? employeeNav.filter(([key]) => key === 'myDevice') : employeeNav;
+  const demoSwitch = () => { client.switchRole?.(admin ? 'employee' : 'admin'); navigate(admin ? 'home' : 'overview'); };
+  const userMenu = <div className="account-menu">
+    {!restricted && <button onClick={() => navigate('profile')}><UserRound size={17} /> Hồ sơ cá nhân</button>}
+    {demoMode && <button onClick={demoSwitch}><ArrowLeftRight size={17} /> {admin ? 'Góc nhìn nhân viên' : 'Góc nhìn quản trị'}</button>}
+    <button onClick={() => void client.signOut().catch(e => notify(errorText(e), true))}><LogOut size={17} /> Đăng xuất</button>
+  </div>;
+  return <MotionConfig reducedMotion="user">
+    <div className={'app ' + (admin ? 'app-admin' : 'app-employee')}>
+      {admin && <><button className={'sidebar-backdrop ' + (drawer ? 'visible' : '')} onClick={() => setDrawer(false)} aria-label="Đóng điều hướng" tabIndex={drawer ? 0 : -1} />
+        <aside className={'sidebar ' + (drawer ? 'sidebar-open' : '')} aria-label="Điều hướng quản trị">
+        <div className="sidebar-brand"><button onClick={() => navigate('overview')} aria-label="WorkSync, tổng quan"><Brand /></button>
+          <button className="icon-button hide-desktop" onClick={() => setDrawer(false)} aria-label="Đóng menu"><X size={21} /></button></div>
+        <div className="workspace"><span className="workspace-icon"><CheckCheck size={17} /></span><span><b>{session.workplaceName}</b><small>Không gian làm việc</small></span></div>
+        <nav className="sidebar-nav">{adminGroups.map(group => <div key={group.title}>{group.title && <div className="nav-group">{group.title}</div>}
+          {group.links.map(([key, Icon]) => <button key={key} onClick={() => navigate(key)} aria-current={active === key ? 'page' : undefined}>
+            <Icon size={18} strokeWidth={1.9} /><span>{adminTitle[key]}</span>{key === 'approvals' && pending > 0 && <span className="nav-count">{pending}</span>}
+          </button>)}</div>)}</nav>
+        <div className="sidebar-foot"><span className="indicator" /> Hệ thống chấm công nội bộ</div>
+      </aside></>}
+      <div className="body-shell">
+        <header className="topbar">
+          <div className="crumb">
+            {admin ? <><button className="icon-button hide-desktop" aria-label="Mở menu" aria-expanded={drawer} onClick={() => setDrawer(v => !v)}><Menu size={23} /></button>
+              <span className="crumb-root">Quản trị</span><span className="crumb-slash">/</span><b>{label}</b></> : <Brand />}
+          </div>
+          <div className="top-actions">
+            {demoMode && <button className="demo-chip" onClick={demoSwitch} title={admin ? 'Mở góc nhìn nhân viên' : 'Mở góc nhìn quản trị'}><span /> <span>Chế độ demo</span><ArrowLeftRight size={14} /></button>}
+            <button className="icon-button theme-toggle" aria-label="Đổi giao diện sáng tối" title="Đổi giao diện"
+              onClick={() => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')}>
+              <Sun className="sun-icon" size={18} /><Moon className="moon-icon" size={18} />
+            </button>
+            <button className="icon-button top-refresh" aria-label="Làm mới dữ liệu" title="Làm mới dữ liệu" disabled={loading} onClick={refresh}><RefreshCw size={18} className={loading ? 'spin' : ''} /></button>
+            <div className="user-control">
+              <button className="user-button" onClick={() => setAccount(x => !x)} aria-expanded={account} aria-label="Menu tài khoản">
+                <Avatar name={session.user.name} /><span className="top-user"><b>{session.user.name}</b><small>{admin ? 'Quản trị viên' : 'Nhân viên'}</small></span><ChevronDown size={16} />
+              </button>{account && userMenu}
+            </div>
+          </div>
+        </header>
+        <main className={'content ' + (!admin || active === 'profile' ? 'personal-content' : '')} id="main">
+          {!online && admin && <Notice>Mất Internet. Dữ liệu hiển thị là lần tải gần nhất.</Notice>}
+          {error && <Notice>{error} <button className="link-button" onClick={refresh}>Thử lại</button></Notice>}
+          <motion.div key={active} className="page-stack" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.15 }}>
+            {admin && active !== 'profile' ? data ? <AdminPage page={active} client={client} data={data} session={session}
+              navigate={navigate} open={setModal} notify={notify} range={range ?? rangeFor(session.now)} setRange={setRange} /> : !error && <Loading />
+              : <EmployeePage page={active} client={client} session={session} home={home} online={online} refresh={refresh}
+                open={setModal} notify={notify} theme={theme} setTheme={setTheme} />}
+          </motion.div>
+        </main>
+        {!admin && !restricted && <nav className="bottom-nav" aria-label="Điều hướng nhân viên">
+          {links.map(([key, Icon]) => <button key={key} onClick={() => navigate(key)} aria-current={active === key ? 'page' : undefined}>
+            <Icon size={21} /><span>{employeeTitle[key]}</span></button>)}</nav>}
+      </div>
+      {modal && <Modal key={modal.title} content={modal} close={() => setModal(undefined)}
+        done={() => { setModal(undefined); notify(modal.title === 'Đăng ký thiết bị' || modal.title === 'Yêu cầu đổi thiết bị' ? 'Đã gửi yêu cầu duyệt thiết bị.' : 'Đã lưu thay đổi.'); refresh(); }} />}
+      {toast && <Toast message={toast.message} danger={toast.error} close={closeToast} />}
+    </div>
+  </MotionConfig>;
+}
+const root = document.getElementById('root');
+if (root) createRoot(root).render(<StrictMode><App /></StrictMode>);
+

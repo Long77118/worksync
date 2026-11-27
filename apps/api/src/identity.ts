@@ -1,0 +1,52 @@
+import { googleAccess, verifyFirebase } from './crypto';
+import { AppError, denied, conflict } from './http';
+import type { Env } from './models';
+import type { User } from '../../../packages/types';
+import type { Reader } from './store';
+
+type FirebaseAccount = { localId: string; email?: string; disabled?: boolean; validSince?: string };
+async function identity<T>(env: Env, operation: string, data: object): Promise<T> {
+  const endpoint = 'https://identitytoolkit.googleapis.com/v1/';
+  const route = 'projects/' + env.FIREBASE_PROJECT_ID + '/accounts' + (operation ? ':' + operation : '');
+  const res = await fetch(endpoint + route, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + await googleAccess(env), 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  });
+  if (!res.ok) {
+    const error = await res.json().catch(() => ({})) as { error?: { message?: string } };
+    if (['EMAIL_EXISTS', 'LOCAL_ID_EXISTS'].includes(error.error?.message ?? '')) throw conflict('Email hoặc tài khoản đã tồn tại.');
+    if (res.status === 400 && error.error?.message?.includes('PASSWORD')) throw new AppError(400, 'PASSWORD', 'Mật khẩu không đáp ứng chính sách Firebase.');
+    throw new AppError(503, 'IDENTITY', 'Dịch vụ tài khoản chưa phản hồi. Vui lòng thử lại.');
+  }
+  return res.json() as Promise<T>;
+}
+export async function lookupAccount(env: Env, uid: string) {
+  return (await identity<{ users?: FirebaseAccount[] }>(env, 'lookup', { localId: [uid] })).users?.[0] ?? null;
+}
+export async function createAccount(env: Env, user: User, password: string) {
+  await identity(env, '', { localId: user.id,
+    email: user.email, password, displayName: user.name, disabled: false });
+}
+export async function changeAccount(env: Env, uid: string, disabled: boolean, validAfter?: number) {
+  await identity(env, 'update', { localId: uid, disableUser: disabled, validSince: validAfter?.toString() });
+}
+export interface Actor { user: User; authTime: number }
+export function checkActor(user: User | null, actor: Actor, admin = false): User {
+  if (!user?.enabled || user.provisioning) throw denied('Tài khoản đang bị vô hiệu hóa hoặc chưa được cấp quyền.');
+  if ((user.validAfter ?? 0) > actor.authTime) throw new AppError(401, 'SIGN_IN', 'Vui lòng đăng nhập lại.');
+  if (admin && user.role !== 'admin') throw denied('Thao tác này cần quyền quản trị.');
+  if (!admin && user.role !== actor.user.role) throw denied('Quyền tài khoản đã thay đổi.');
+  return user;
+}
+export async function authenticate(env: Env, db: Reader, token: string): Promise<Actor> {
+  const { uid, authTime } = await verifyFirebase(token, env.FIREBASE_PROJECT_ID);
+  const user = await db.get<User>('users/' + uid);
+  if (!user) throw denied('Tài khoản chưa được cấp quyền WorkSync.');
+  const actor = { user, authTime };
+  checkActor(user, actor);
+  const account = await lookupAccount(env, uid);
+  if (!account || account.disabled) throw denied('Tài khoản đang bị vô hiệu hóa.');
+  if (Number(account.validSince ?? 0) > authTime) throw new AppError(401, 'SIGN_IN', 'Phiên đăng nhập đã hết hiệu lực.');
+  return actor;
+}
+

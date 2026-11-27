@@ -1,0 +1,184 @@
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+import { bodyLimit } from 'hono/body-limit';
+import type { Context } from 'hono';
+import type { Env } from './models';
+import { type Actor, authenticate } from './identity';
+import { AppError, body, conflict, denied, iso } from './http';
+import { Firestore, eq, type Database } from './store';
+import { approved, proof, punch, punchOptions, register, registrationOptions, session } from './device';
+import { currentActor, audit, dated, workState } from './records';
+import { matchNetwork, networkPolicy, sourceIp } from './network';
+import {
+  addEmployee, assignShift, directAdjust, removeAssignment, reviewAdjustment, reviewDevice, revokeDevice,
+  saveNetwork, saveSettings, saveShift, securityHistory, snapshot, updateEmployee,
+} from './admin';
+import { cleanup } from './maintenance';
+import type { Assignment, Attendance, AttendanceRequest } from '../../../packages/types';
+import { assignmentKey, requestedTimesFit } from '../../../packages/shared/attendance';
+import {
+  action, adjustmentForm, assignmentForm, dateRange, decisionForm, employeeForm, employeeUpdate, enrollFinish,
+  enrollOptions, id, networkForm, punchFinish, reason, settingsForm, shiftForm,
+} from '../../../packages/validation';
+import { z } from 'zod';
+
+type Api = { Bindings: Env; Variables: { db: Database; actor: Actor; ip: string | null } };
+type RequestContext = Context<Api>;
+const param = (c: RequestContext, name = 'id') => {
+  const value = id.safeParse(c.req.param(name));
+  if (!value.success) throw new AppError(400, 'INPUT', 'Mã bản ghi không hợp lệ.');
+  return value.data;
+};
+const range = (c: RequestContext) => {
+  const value = dateRange.safeParse({ from: c.req.query('from'), to: c.req.query('to') });
+  if (!value.success) throw new AppError(400, 'INPUT', 'Khoảng ngày phải hợp lệ và tối đa 101 ngày.');
+  return value.data;
+};
+const binding = (c: RequestContext) => proof(c.env, c.req.raw.headers);
+const punchInput = z.object({ action }).strict();
+const reasonInput = z.object({ reason }).strict();
+const maxBody = 100_000;
+interface Dependencies {
+  database(env: Env): Database;
+  authenticate(env: Env, db: Database, token: string): Promise<Actor>;
+}
+export function createApp(deps: Dependencies = { database: env => new Firestore(env), authenticate }) {
+  const app = new Hono<Api>();
+  app.use('*', async (c, next) => {
+    c.header('Cache-Control', 'no-store');
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Referrer-Policy', 'no-referrer');
+    c.header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+    c.header('Strict-Transport-Security', 'max-age=31536000');
+    await next();
+  });
+  app.use('/v1/*', async (c, next) => {
+    const origin = c.req.header('Origin');
+    if (origin !== c.env.WEB_ORIGIN) throw denied('Nguồn gửi yêu cầu không được phép.');
+    return cors({
+      origin: c.env.WEB_ORIGIN, allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+      allowHeaders: ['Authorization', 'Content-Type', 'X-Device-ID', 'X-Device-Proof', 'X-Device-Fingerprint'], maxAge: 600,
+    })(c, next);
+  });
+  app.use('/v1/*', bodyLimit({ maxSize: maxBody, onError: () => {
+    throw new AppError(413, 'LIMIT', 'Yêu cầu vượt kích thước cho phép.');
+  } }));
+  app.use('/v1/*', async (c, next) => {
+    const ip = sourceIp(c.req.raw, c.env);
+    if (c.env.APP_ENV !== 'development' && !ip) throw denied('Không xác minh được kết nối Cloudflare.');
+    const token = /^Bearer ([A-Za-z0-9_.-]{30,10000})$/.exec(c.req.header('Authorization') ?? '')?.[1];
+    if (!token) throw new AppError(401, 'SIGN_IN', 'Bạn cần đăng nhập.');
+    if (!(await c.env.API_LIMIT.limit({ key: ip ?? 'local' })).success) throw new AppError(429, 'LIMIT', 'Quá nhiều yêu cầu. Vui lòng thử lại sau.');
+    const db = deps.database(c.env);
+    const actor = await deps.authenticate(c.env, db, token);
+    c.set('db', db);
+    c.set('actor', actor);
+    c.set('ip', ip);
+    if (c.req.method !== 'GET' && !(await c.env.SENSITIVE_LIMIT.limit({ key: actor.user.id })).success) {
+      throw new AppError(429, 'LIMIT', 'Quá nhiều thao tác. Vui lòng thử lại sau.');
+    }
+    await next();
+  });
+  app.get('/health', c => {
+    if (c.env?.APP_ENV === 'staging' && (
+      !c.env.GOOGLE_SERVICE_EMAIL || !c.env.GOOGLE_PRIVATE_KEY || (c.env.DEVICE_HMAC_KEY?.length ?? 0) < 32
+    )) return c.json({ status: 'configuration_required' }, 503);
+    return c.json({ status: 'ok' });
+  });
+  app.get('/v1/session', async c => c.json(await session(c.var.db, c.var.actor.user, await binding(c), c.var.ip)));
+  app.post('/v1/device/register/options', async c => c.json(await registrationOptions(c.env, c.var.db, c.var.actor, await body(c, enrollOptions))));
+  app.post('/v1/device/register/finish', async c => c.json(await register(c.env, c.var.db, c.var.actor, await body(c, enrollFinish)), 201));
+
+  app.use('/v1/employee/*', async (c, next) => {
+    if (c.var.actor.user.role !== 'employee') throw denied('Thao tác này dành cho nhân viên.');
+    await next();
+  });
+  app.get('/v1/employee/home', async c => {
+    await approved(c.var.db, c.var.actor.user, await binding(c));
+    return c.json(await workState(c.var.db, c.var.actor.user.id, iso()));
+  });
+  app.get('/v1/employee/history', async c => {
+    const { db, actor } = c.var;
+    const dates = range(c);
+    await approved(db, actor.user, await binding(c));
+    const [records, assignments, requests] = await Promise.all([
+      dated<Attendance>(db, 'attendance', dates, actor.user.id),
+      dated<Assignment>(db, 'shiftAssignments', dates, actor.user.id),
+      db.query<AttendanceRequest>('attendanceRequests', {
+        filters: [eq('userId', actor.user.id)], order: { field: 'createdAt', descending: true }, limit: 40,
+      }),
+    ]);
+    return c.json({ records, assignments, requests });
+  });
+  app.post('/v1/employee/punch/options', async c => {
+    const input = await body(c, punchInput);
+    return c.json(await punchOptions(c.env, c.var.db, c.var.actor, await binding(c), c.var.ip, input.action));
+  });
+  app.post('/v1/employee/punch/finish', async c => c.json(await punch(c.env, c.var.db, c.var.actor, await binding(c), c.var.ip, await body(c, punchFinish))));
+  app.post('/v1/employee/adjustments', async c => {
+    const input = await body(c, adjustmentForm);
+    const { db, actor } = c.var;
+    const device = await binding(c);
+    const request = await db.transaction(async tx => {
+      const user = await currentActor(tx, actor);
+      await approved(tx, user, device);
+      const key = assignmentKey(user.id, input.date);
+      const shift = await tx.get<Assignment>('shiftAssignments/' + key);
+      if (!shift || !requestedTimesFit(shift, input.checkIn, input.checkOut, iso())) throw conflict('Không có ca phù hợp với thời gian yêu cầu.');
+      const path = 'attendanceRequests/' + key;
+      const pending = await tx.get<AttendanceRequest>(path);
+      if (pending?.status === 'pending') throw conflict('Ca này đã có yêu cầu đang chờ xử lý.');
+      const row: AttendanceRequest = { ...input, id: key, userId: user.id, createdAt: iso(), status: 'pending' };
+      tx.set(path, row);
+      audit(tx, user.id, 'attendance.requested', key);
+      return row;
+    });
+    return c.json(request, 201);
+  });
+
+  app.use('/v1/admin/*', async (c, next) => {
+    if (c.var.actor.user.role !== 'admin') throw denied('Thao tác này cần quyền quản trị.');
+    await next();
+  });
+  app.get('/v1/admin/snapshot', async c => c.json(await snapshot(c.var.db, range(c), c.var.ip)));
+  app.get('/v1/admin/audit', async c => c.json(await securityHistory(c.var.db, range(c))));
+  app.get('/v1/admin/network/test', async c => c.json({ ip: c.var.ip, match: matchNetwork(c.var.ip, await networkPolicy(c.var.db)) }));
+  app.post('/v1/admin/employees', async c => c.json(await addEmployee(c.env, c.var.db, c.var.actor, await body(c, employeeForm)), 201));
+  app.put('/v1/admin/employees/:id', async c => c.json(await updateEmployee(c.env, c.var.db, c.var.actor, param(c), await body(c, employeeUpdate))));
+  app.post('/v1/admin/device-requests/:id', async c => c.json(await reviewDevice(c.var.db, c.var.actor, param(c), await body(c, decisionForm))));
+  app.post('/v1/admin/devices/:id/revoke', async c => {
+    const input = await body(c, reasonInput);
+    return c.json(await revokeDevice(c.var.db, c.var.actor, param(c), input.reason));
+  });
+  app.post('/v1/admin/networks', async c => c.json(await saveNetwork(c.var.db, c.var.actor, await body(c, networkForm), crypto.randomUUID(), c.var.ip), 201));
+  app.put('/v1/admin/networks/:id', async c => c.json(await saveNetwork(c.var.db, c.var.actor, await body(c, networkForm), param(c), c.var.ip)));
+  app.post('/v1/admin/shifts', async c => c.json(await saveShift(c.var.db, c.var.actor, crypto.randomUUID(), await body(c, shiftForm)), 201));
+  app.put('/v1/admin/shifts/:id', async c => c.json(await saveShift(c.var.db, c.var.actor, param(c), await body(c, shiftForm))));
+  app.post('/v1/admin/assignments', async c => c.json(await assignShift(c.var.db, c.var.actor, await body(c, assignmentForm)), 201));
+  app.delete('/v1/admin/assignments/:id', async c => c.json(await removeAssignment(c.var.db, c.var.actor, param(c))));
+  app.put('/v1/admin/attendance/:id', async c => c.json(await directAdjust(c.var.db, c.var.actor, param(c), await body(c, adjustmentForm))));
+  app.post('/v1/admin/attendance-requests/:id', async c => c.json(await reviewAdjustment(c.var.db, c.var.actor, param(c), await body(c, decisionForm))));
+  app.put('/v1/admin/settings', async c => c.json(await saveSettings(c.var.db, c.var.actor, await body(c, settingsForm))));
+  app.notFound(c => c.json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy chức năng.' } }, 404));
+  app.onError(async (error, c) => {
+    if (error instanceof AppError) {
+      const { db, actor } = c.var;
+      if (db && actor && c.req.method !== 'GET' && (error.status === 403 || error.status === 401)) {
+        const log = db.transaction(async tx => {
+          const scope = c.req.path.split('/')[2] ?? 'api';
+          audit(tx, actor.user.id, 'security.denied', scope, error.code);
+        }).catch(() => {});
+        try { c.executionCtx.waitUntil(log); } catch { await log; }
+      }
+      return c.json({ error: { code: error.code, message: error.message } }, error.status);
+    }
+    return c.json({ error: { code: 'SERVER', message: 'Có lỗi hệ thống. Vui lòng thử lại.' } }, 500);
+  });
+  return app;
+}
+const api = createApp();
+export default {
+  fetch: api.fetch,
+  scheduled: async (_event: unknown, env: Env) => cleanup(new Firestore(env)),
+};
+

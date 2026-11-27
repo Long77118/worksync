@@ -1,0 +1,313 @@
+import { useEffect, useState } from 'react';
+import { CalendarDays, Download, ListFilter, Pencil, Plus, Search, ShieldCheck, Wifi, X } from 'lucide-react';
+import type {
+  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, Network, Session, Shift, User,
+} from '../../../packages/types';
+import { dayOffset, duration, workDate } from '../../../packages/shared/attendance';
+import type { Client } from './client';
+import { errorText } from './client';
+import { saveWorkbook } from './excel';
+import { auditLabel, Overview, Person, personName, Status, statusFor, statusLabel } from './overview';
+import { asText, Badge, dd, hm, localTime, type ModalContent, type Field, Notice, PageTitle, queryDays, Table } from './ui';
+
+export const adminTitle: Record<string, string> = {
+  overview: 'Tổng quan', employees: 'Nhân viên', attendance: 'Chấm công', devices: 'Thiết bị', networks: 'Mạng làm việc',
+  shifts: 'Ca làm việc', timesheet: 'Bảng công', approvals: 'Yêu cầu phê duyệt', audit: 'Nhật ký bảo mật', settings: 'Cài đặt',
+};
+interface Props {
+  page: string; client: Client; data: AdminSnapshot; session: Session; navigate(page: string): void;
+  open(content: ModalContent): void; notify(message: string, error?: boolean): void;
+  range: { from: string; to: string }; setRange(range: { from: string; to: string }): void;
+}
+const reasonField: Field = { name: 'reason', label: 'Lý do', type: 'textarea', minLength: 5, placeholder: 'Nhập lý do để lưu vào nhật ký' };
+const employeeOptions = (staff: User[]) => staff.map(u => ({ value: u.id, label: u.name }));
+const employeeId = (value: FormData) => asText(value, 'userId');
+const textField = (name: string, label: string, value?: string): Field => ({ name, label, value, maxLength: 100 });
+function actionButton(text: string, onClick: () => void) { return <button className="button button-sm" onClick={onClick}>{text}</button>; }
+function editButton(label: string, onClick: () => void) {
+  return <button className="icon-button" type="button" aria-label={label} title={label} onClick={onClick}><Pencil size={16} /></button>;
+}
+function EditSection({ title, subtitle, action, children }: { title: string; subtitle?: string; action?: React.ReactNode; children: React.ReactNode }) {
+  return <section className="card section-card"><div className="card-head"><div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>{action}</div>{children}</section>;
+}
+function EmployeeList({ client, data, open }: Props) {
+  const [query, setQuery] = useState('');
+  const change = (u?: User) => open({
+    title: u ? 'Chỉnh sửa nhân viên' : 'Tạo tài khoản nhân viên',
+    submit: u ? 'Lưu thay đổi' : 'Tạo tài khoản',
+    fields: [
+      textField('name', 'Họ và tên', u?.name), textField('team', 'Bộ phận', u?.team),
+      ...(u ? [{ name: 'enabled', label: 'Tài khoản đang hoạt động', type: 'checkbox', value: u.enabled }]
+        : [{ name: 'email', label: 'Email công việc', type: 'email', maxLength: 160 },
+          { name: 'password', label: 'Mật khẩu ban đầu', type: 'password', minLength: 12, maxLength: 128 }]),
+    ],
+    run: async form => {
+      const base = { name: asText(form, 'name'), team: asText(form, 'team') };
+      if (u) await client.call('/admin/employees/' + u.id, 'PUT', { ...base, enabled: form.has('enabled') });
+      else await client.call('/admin/employees', 'POST', { ...base, email: asText(form, 'email'), password: asText(form, 'password') });
+    },
+  });
+  const filtered = data.staff.filter(u => [u.name, u.email, u.team].join(' ').toLocaleLowerCase('vi').includes(query.trim().toLocaleLowerCase('vi')));
+  return <>
+    <PageTitle title="Nhân viên" subtitle="Quản lý tài khoản và quyền truy cập của nhân viên."><button className="button primary" onClick={() => change()}><Plus size={17} /> Thêm nhân viên</button></PageTitle>
+    <EditSection title="Danh sách nhân viên" subtitle={data.staff.length + ' tài khoản'}
+      action={<label className="search"><Search size={17} /><input aria-label="Tìm nhân viên" placeholder="Tìm nhân viên" value={query} onChange={e => setQuery(e.target.value)} /></label>}>
+      <Table headers={['Họ và tên', 'Email', 'Trạng thái', 'Ngày tạo', 'Thao tác']} rows={filtered.map((u, i) => ({
+        key: u.id, cells: [<Person user={u} fallback={u.name} index={i} />, u.email, <Badge tone={u.enabled ? 'green' : 'gray'}>{u.enabled ? 'Hoạt động' : 'Vô hiệu hóa'}</Badge>,
+          dd(u.createdAt), editButton('Sửa ' + u.name, () => change(u))],
+      }))} empty="Không tìm thấy nhân viên." />
+    </EditSection>
+  </>;
+}
+function DeviceList({ client, data, open, navigate }: Props) {
+  const revoke = (d: DeviceView) => open({
+    title: 'Thu hồi thiết bị', note: d.label + ' sẽ mất quyền chấm công ngay sau khi thu hồi.', fields: [reasonField], danger: true, submit: 'Thu hồi',
+    run: async form => { await client.call('/admin/devices/' + d.id + '/revoke', 'POST', { reason: asText(form, 'reason') }); },
+  });
+  const states = { active: ['green', 'Đang hoạt động'], pending: ['amber', 'Chờ duyệt'], rejected: ['rose', 'Đã từ chối'], revoked: ['gray', 'Đã thu hồi'] };
+  return <>
+    <PageTitle title="Thiết bị" subtitle="Theo dõi các trình duyệt và passkey đã đăng ký."><button className="button primary" onClick={() => navigate('approvals')}><ShieldCheck size={17} /> Duyệt thiết bị</button></PageTitle>
+    <EditSection title="Thiết bị đã đăng ký">
+      <Table headers={['Thiết bị', 'Nhân viên', 'Passkey', 'Đăng ký', 'Trạng thái', 'Thao tác']} rows={data.devices.map(d => ({
+        key: d.id, cells: [<div className="stack-cell"><b>{d.label}</b>{d.collision && <small className="attention">Tín hiệu trùng · cần kiểm tra</small>}</div>,
+          personName(data.staff, d.userId), d.credentialType === 'multiDevice' ? (d.backedUp ? 'Đã đồng bộ' : 'Có thể đồng bộ') : 'Một trình xác thực',
+          dd(d.createdAt), <Badge tone={states[d.state][0]}>{states[d.state][1]}</Badge>,
+          d.state === 'active' ? actionButton('Thu hồi', () => revoke(d)) : d.state === 'pending' ? actionButton('Xem yêu cầu', () => navigate('approvals')) : '—'],
+      }))} />
+    </EditSection>
+  </>;
+}
+function Networks({ client, data, open, notify, session }: Props) {
+  const change = (network?: Network, useCurrent = false) => open({
+    title: network ? 'Chỉnh sửa mạng' : useCurrent ? 'Đăng ký mạng hiện tại' : 'Thêm mạng làm việc',
+    note: useCurrent ? 'Máy chủ sẽ dùng IP nguồn đã xác minh từ Cloudflare.' : 'Bạn có thể nhập IPv4, IPv6 hoặc một dải CIDR cụ thể.',
+    fields: [textField('name', 'Tên mạng', network?.name),
+      ...(!useCurrent ? [textField('cidr', 'IP hoặc CIDR', network?.cidr)] : []),
+      { name: 'enabled', label: 'Cho phép chấm công từ mạng này', type: 'checkbox', value: network?.enabled ?? true }],
+    run: async form => {
+      const input = { name: asText(form, 'name'), cidr: useCurrent ? '' : asText(form, 'cidr'), enabled: form.has('enabled') };
+      await client.call('/admin/networks' + (network ? '/' + network.id : ''), network ? 'PUT' : 'POST', input);
+    },
+  });
+  async function test() {
+    try {
+      const result = await client.call<{ ip: string | null; match: Network | null }>('/admin/network/test');
+      notify(result.match ? 'Kết nối được phép qua ' + result.match.name + '.' : 'Kết nối hiện tại chưa được cấp quyền.', !result.match);
+    } catch (error) { notify(errorText(error), true); }
+  }
+  return <>
+    <PageTitle title="Mạng làm việc" subtitle="Cấu hình các kết nối Internet được phép chấm công."><button className="button primary" onClick={() => change()}><Plus size={17} /> Thêm mạng</button></PageTitle>
+    <section className="card network-card"><span className="metric-icon metric-indigo"><Wifi size={21} /></span><div><h2>Kết nối hiện tại</h2>
+      <p>{data.sourceIp ?? 'Không nhận được IP nguồn'} · {session.networkAllowed ? session.networkName : 'Chưa được cấp quyền'}</p></div>
+      <div className="inline-actions"><button className="button" onClick={() => void test()}>Kiểm tra kết nối</button><button className="button" disabled={!data.sourceIp} onClick={() => change(undefined, true)}>Đăng ký IP hiện tại</button></div>
+    </section>
+    <EditSection title="Danh sách mạng"><Table headers={['Tên mạng', 'IP / CIDR', 'Trạng thái', 'Cập nhật', 'Thao tác']} rows={data.networks.map(n => ({
+      key: n.id, cells: [<b>{n.name}</b>, <code>{n.cidr}</code>, <Badge tone={n.enabled ? 'green' : 'gray'}>{n.enabled ? 'Đang bật' : 'Đã tắt'}</Badge>,
+        dd(n.updatedAt), editButton('Sửa mạng ' + n.name, () => change(n))],
+    }))} /></EditSection>
+    <EditSection title="Lịch sử thay đổi mạng"><Table headers={['Thời gian', 'Người thao tác', 'Thay đổi']} rows={(data.networkHistory ?? data.audits.filter(a => a.action.startsWith('network'))).map(a => ({
+      key: a.id, cells: [dd(a.at) + ' ' + hm(a.at), personName(data.staff, a.actor), a.detail || 'Cập nhật cấu hình'],
+    }))} /></EditSection>
+  </>;
+}
+function Shifts({ client, data, open, session, range, setRange }: Props) {
+  const today = workDate(session.now);
+  const [date, setDate] = useState(today);
+  const change = (shift?: Shift) => open({
+    title: shift ? 'Sửa mẫu ca' : 'Tạo mẫu ca',
+    fields: [textField('name', 'Tên ca', shift?.name), { name: 'start', label: 'Giờ bắt đầu', type: 'time', value: shift?.start ?? '08:00' },
+      { name: 'end', label: 'Giờ kết thúc', type: 'time', value: shift?.end ?? '17:00' },
+      { name: 'grace', label: 'Dung sai đi trễ (phút)', type: 'number', value: shift?.graceMinutes ?? 5 }],
+    note: 'Giờ kết thúc sớm hơn giờ bắt đầu sẽ được tính sang ngày hôm sau.',
+    run: async form => { await client.call('/admin/shifts' + (shift ? '/' + shift.id : ''), shift ? 'PUT' : 'POST', {
+      name: asText(form, 'name'), start: asText(form, 'start'), end: asText(form, 'end'), graceMinutes: Number(asText(form, 'grace')),
+    }); },
+  });
+  const assign = (a?: Assignment) => open({
+    title: a ? 'Cập nhật phân ca' : 'Phân ca cho nhân viên',
+    fields: [{ name: 'userId', label: 'Nhân viên', options: employeeOptions(data.staff.filter(u => u.enabled)), value: a?.userId },
+      { name: 'date', label: 'Ngày bắt đầu ca', type: 'date', value: a?.date ?? date },
+      { name: 'shiftId', label: 'Mẫu ca', options: data.shifts.map(s => ({ label: s.name, value: s.id })), value: a?.shiftId }],
+    run: async form => {
+      const date = asText(form, 'date');
+      await client.call('/admin/assignments', 'POST', { userId: employeeId(form), date, shiftId: asText(form, 'shiftId') });
+      selectDate(date);
+    },
+  });
+  function selectDate(value: string) {
+    setDate(value);
+    if (value && (value < range.from || value > range.to)) setRange({ from: value, to: value });
+  }
+  const remove = (a: Assignment) => open({
+    title: 'Gỡ ca đã phân', note: a.name + ' · ' + personName(data.staff, a.userId) + ' · ' + dd(a.date), fields: [],
+    danger: true, submit: 'Gỡ ca', run: async () => { await client.call('/admin/assignments/' + a.id, 'DELETE'); },
+  });
+  return <>
+    <PageTitle title="Ca làm việc" subtitle="Thiết lập mẫu ca và phân lịch cho nhân viên."><button className="button primary" onClick={() => assign()}><CalendarDays size={17} /> Phân ca</button></PageTitle>
+    <EditSection title="Mẫu ca làm việc" action={<button className="button" onClick={() => change()}><Plus size={17} /> Tạo mẫu ca</button>}>
+      <Table headers={['Tên ca', 'Bắt đầu', 'Kết thúc', 'Dung sai', 'Thao tác']} rows={data.shifts.map(s => ({
+        key: s.id, cells: [<b>{s.name}</b>, s.start, s.end + (s.end < s.start ? ' · hôm sau' : ''), s.graceMinutes + ' phút', editButton('Sửa ' + s.name, () => change(s))],
+      }))} />
+    </EditSection>
+    <EditSection title="Lịch đã phân" action={<input type="date" aria-label="Ngày làm việc" value={date} onChange={event => selectDate(event.target.value)} />}>
+      <Table headers={['Nhân viên', 'Ca làm việc', 'Bắt đầu', 'Kết thúc', 'Thao tác']} rows={data.assignments.filter(a => a.date === date).map(a => ({
+        key: a.id, cells: [personName(data.staff, a.userId), a.name, hm(a.startsAt), hm(a.endsAt),
+          <div className="inline-actions">{editButton('Sửa ca', () => assign(a))}
+            <button className="icon-button" aria-label="Gỡ ca" title="Gỡ ca" onClick={() => remove(a)}><X size={16} /></button></div>],
+      }))} empty="Chưa có ca trong ngày đang chọn." />
+    </EditSection>
+  </>;
+}
+function asDateTime(iso?: string | null) { return iso ? workDate(iso) + 'T' + hm(iso) : ''; }
+export function adjustmentFields(date: string, row?: Attendance): Field[] {
+  return [{ name: 'date', label: 'Ngày bắt đầu ca', type: 'date', value: date },
+    { name: 'checkIn', label: 'Giờ vào ca (giờ Việt Nam)', type: 'datetime-local', value: asDateTime(row?.checkIn) },
+    { name: 'checkOut', label: 'Giờ ra ca (giờ Việt Nam)', type: 'datetime-local', value: asDateTime(row?.checkOut), required: false },
+    reasonField];
+}
+export const adjustmentInput = (data: FormData) => ({
+  date: asText(data, 'date'), checkIn: localTime(asText(data, 'checkIn')),
+  checkOut: asText(data, 'checkOut') ? localTime(asText(data, 'checkOut')) : null, reason: asText(data, 'reason'),
+});
+function AttendancePage({ page, data, session, range, setRange, open, client, notify }: Props) {
+  const [person, setPerson] = useState('');
+  const [status, setStatus] = useState('');
+  const [day, setDay] = useState(page === 'attendance' ? workDate(session.now) : '');
+  const [month, setMonth] = useState('');
+  const worksheet = page === 'timesheet';
+  const index = new Map(data.attendance.map(r => [r.id, r]));
+  const rows = data.assignments.map(shift => {
+    const row = index.get(shift.id);
+    return { shift, row, code: statusFor(shift, row, session.now) };
+  }).filter(({ shift, row, code }) => (!person || shift.userId === person)
+    && (!status || code === status || (status === 'closed' && row?.checkOut) || (status === 'working' && code === 'late' && !row?.checkOut))
+    && (!month || shift.date.startsWith(month)) && (!day || shift.date === day))
+    .sort((a, b) => b.shift.date.localeCompare(a.shift.date) || personName(data.staff, a.shift.userId).localeCompare(personName(data.staff, b.shift.userId), 'vi'));
+  const adjust = (shift?: Assignment, row?: Attendance) => open({
+    title: 'Điều chỉnh bảng công', submit: 'Ghi điều chỉnh',
+    fields: [{ name: 'userId', label: 'Nhân viên', value: shift?.userId, options: employeeOptions(data.staff) },
+      ...adjustmentFields(shift?.date ?? (day || range.to), row)],
+    run: async form => { await client.call('/admin/attendance/' + employeeId(form), 'PUT', adjustmentInput(form)); },
+  });
+  function filterDay(value: string) {
+    setDay(value);
+    if (value && (value < range.from || value > range.to)) setRange({ from: value, to: value });
+  }
+  function filterMonth(value: string) {
+    setMonth(value); setDay('');
+    if (value) {
+      const [y, m] = value.split('-').map(Number);
+      const next = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+      setRange({ from: value + '-01', to: dayOffset(next, -1) });
+    }
+  }
+  function exportExcel() {
+    try {
+      saveWorkbook(rows.map(({ shift, row, code }) => [
+        dd(shift.date), personName(data.staff, shift.userId), shift.name, hm(row?.checkIn), hm(row?.checkOut),
+        row?.workedMinutes ?? 0, row?.lateMinutes ?? 0, row?.earlyMinutes ?? 0, row?.overtimeMinutes ?? 0, statusLabel[code][1],
+      ]));
+      notify('Đã xuất bảng công.');
+    } catch (error) { notify(errorText(error), true); }
+  }
+  return <>
+    <PageTitle title={worksheet ? 'Bảng công' : 'Chấm công'} subtitle={worksheet ? 'Đối chiếu giờ làm và xuất dữ liệu theo bộ lọc.' : 'Theo dõi các lượt vào ca, ra ca và ca thiếu chấm công.'}>
+      {worksheet && <button className="button" disabled={!rows.length} onClick={exportExcel}><Download size={17} /> Xuất Excel</button>}
+      {worksheet && <button className="button primary" onClick={() => adjust()}><Pencil size={16} /> Điều chỉnh</button>}
+    </PageTitle>
+    <section className="card"><div className="filters"><ListFilter size={18} aria-hidden="true" />
+      <select aria-label="Lọc theo nhân viên" value={person} onChange={e => setPerson(e.target.value)}><option value="">Tất cả nhân viên</option>
+        {data.staff.map(u => <option value={u.id} key={u.id}>{u.name}</option>)}</select>
+      <label>Ngày <input type="date" value={day} onChange={e => filterDay(e.target.value)} /></label>
+      <label>Tháng <input type="month" value={month} onChange={e => filterMonth(e.target.value)} /></label>
+      <select aria-label="Lọc theo trạng thái" value={status} onChange={e => setStatus(e.target.value)}><option value="">Mọi trạng thái</option>
+        {Object.entries(statusLabel).map(([value, [, label]]) => <option value={value} key={value}>{label}</option>)}</select>
+      {day || month || person || status ? <button className="button button-sm" onClick={() => {
+        setDay(''); setMonth(''); setPerson(''); setStatus('');
+        setRange({ from: dayOffset(workDate(session.now), -30), to: workDate(session.now) });
+      }}>Xóa bộ lọc</button> : null}
+    </div>
+    <Table headers={['Nhân viên', 'Ngày', 'Ca làm', 'Giờ vào', 'Giờ ra', 'Số giờ', 'Trạng thái', ...(worksheet ? ['Thao tác'] : [])]}
+      rows={rows.map(({ shift, row, code }, i) => ({
+        key: shift.id, cells: [<Person user={data.staff.find(u => u.id === shift.userId)} fallback={shift.userId} index={i} />,
+          dd(shift.date), shift.name, hm(row?.checkIn), hm(row?.checkOut),
+          row?.checkOut ? <div className="stack-cell"><b>{duration(row.workedMinutes)}</b>{row.earlyMinutes > 0 && <small>Về sớm {row.earlyMinutes}p</small>}{row.overtimeMinutes > 0 && <small>Tăng ca {row.overtimeMinutes}p</small>}</div> : '—',
+          <Status code={code} />, ...(worksheet ? [editButton('Điều chỉnh ca của ' + personName(data.staff, shift.userId), () => adjust(shift, row))] : [])],
+      }))} empty="Không có ca phù hợp với bộ lọc." />
+    </section>
+  </>;
+}
+function Approvals({ client, data, open }: Props) {
+  const decision = (type: 'device' | 'attendance', row: DeviceRequest | AttendanceRequest, approve: boolean) => open({
+    title: (approve ? 'Duyệt ' : 'Từ chối ') + (type === 'device' ? 'thiết bị' : 'điều chỉnh'),
+    note: row.reason + (type === 'device' && approve ? ' Việc duyệt sẽ thu hồi thiết bị đang hoạt động của nhân viên.' : ''),
+    fields: [reasonField], submit: approve ? 'Phê duyệt' : 'Từ chối', danger: !approve,
+    run: async form => { await client.call('/admin/' + type + '-requests/' + row.id, 'POST', { approve, reason: asText(form, 'reason') }); },
+  });
+  const badge = (value: string) => <Badge tone={value === 'pending' ? 'amber' : value === 'approved' ? 'green' : 'rose'}>
+    {value === 'pending' ? 'Chờ duyệt' : value === 'approved' ? 'Đã duyệt' : 'Đã từ chối'}</Badge>;
+  const controls = (type: 'device' | 'attendance', row: DeviceRequest | AttendanceRequest) => row.status !== 'pending' ? row.decisionReason || '—' :
+    <div className="inline-actions">{actionButton('Từ chối', () => decision(type, row, false))}{actionButton('Duyệt', () => decision(type, row, true))}</div>;
+  return <>
+    <PageTitle title="Yêu cầu phê duyệt" subtitle="Xem xét yêu cầu đăng ký thiết bị và điều chỉnh giờ làm." />
+    <EditSection title="Yêu cầu thiết bị"><Table headers={['Nhân viên', 'Thiết bị', 'Lý do', 'Ngày gửi', 'Trạng thái', 'Quyết định']}
+      rows={data.deviceRequests.map(row => {
+        const device = data.devices.find(d => d.id === row.deviceId);
+        return { key: row.id, cells: [personName(data.staff, row.userId), <div className="stack-cell"><b>{device?.label ?? 'Thiết bị'}</b>
+          {device?.collision && <small className="attention">Tín hiệu trùng · xác minh với nhân viên</small>}{device?.credentialType === 'multiDevice' && <small>Passkey có thể đồng bộ</small>}</div>,
+          row.reason, dd(row.createdAt), badge(row.status), controls('device', row)] };
+      })} /></EditSection>
+    <EditSection title="Yêu cầu điều chỉnh bảng công"><Table headers={['Nhân viên', 'Ngày công', 'Giờ vào / ra', 'Lý do', 'Trạng thái', 'Quyết định']}
+      rows={data.attendanceRequests.map(row => ({
+        key: row.id, cells: [personName(data.staff, row.userId), dd(row.date), hm(row.checkIn) + ' / ' + hm(row.checkOut), row.reason, badge(row.status), controls('attendance', row)],
+      }))} /></EditSection>
+  </>;
+}
+function Audit({ client, data, session, notify }: Props) {
+  const [scope, setScope] = useState('');
+  const [day, setDay] = useState('');
+  const [history, setHistory] = useState<AuditRow[]>();
+  useEffect(() => {
+    if (!day) return;
+    let live = true;
+    void client.call<AuditRow[]>('/admin/audit?' + queryDays({ from: day, to: day }))
+      .then(result => { if (live) setHistory(result); })
+      .catch(error => { if (live) notify(errorText(error), true); });
+    return () => { live = false; };
+  }, [day, client, session.now, notify]);
+  const rows = (day ? history ?? [] : data.audits).filter(row => !scope || row.action.startsWith(scope));
+  return <>
+    <PageTitle title="Nhật ký bảo mật" subtitle="Kiểm tra các thay đổi liên quan đến tài khoản, mạng và bảng công." />
+    <EditSection title={day ? 'Sự kiện ngày ' + dd(day) : 'Sự kiện gần đây'} action={<div className="inline-actions audit-filters"><input type="date" aria-label="Ngày nhật ký" value={day}
+      onChange={e => { setHistory(undefined); setDay(e.target.value); }} /><select aria-label="Nhóm sự kiện" value={scope} onChange={e => setScope(e.target.value)}>
+      <option value="">Tất cả sự kiện</option><option value="device">Thiết bị</option><option value="attendance">Chấm công</option><option value="network">Mạng</option><option value="employee">Nhân viên</option><option value="security">Từ chối truy cập</option>
+    </select></div>}><Table headers={['Thời gian', 'Người thao tác', 'Sự kiện', 'Đối tượng', 'Chi tiết']}
+      rows={rows.map(row => ({ key: row.id, cells: [dd(row.at) + ' ' + hm(row.at), row.actor === session.user.id ? session.user.name : personName(data.staff, row.actor),
+        auditLabel[row.action] ?? row.action, <code className="wrap-code">{row.target}</code>, row.detail || '—'] }))} /></EditSection>
+  </>;
+}
+function SettingsPage({ data, open, client }: Props) {
+  return <>
+    <PageTitle title="Cài đặt" subtitle="Quản lý thông tin nơi làm việc." />
+    <EditSection title="Địa điểm làm việc" action={editButton('Sửa thông tin nơi làm việc', () => open({
+      title: 'Thông tin nơi làm việc', fields: [textField('name', 'Tên địa điểm', data.settings.workplaceName),
+        { name: 'address', label: 'Địa chỉ', value: data.settings.address, maxLength: 240, required: false }],
+      run: async form => { await client.call('/admin/settings', 'PUT', { workplaceName: asText(form, 'name'), address: asText(form, 'address') }); },
+    }))}><dl className="details"><dt>Tên nơi làm việc</dt><dd>{data.settings.workplaceName}</dd><dt>Địa chỉ</dt><dd>{data.settings.address || 'Chưa đặt'}</dd>
+      <dt>Múi giờ bảng công</dt><dd>Asia/Ho_Chi_Minh (UTC+07:00)</dd></dl></EditSection>
+    <Notice>WorkSync dùng tín hiệu trình duyệt để hỗ trợ xác minh thiết bị. Tín hiệu được băm và xóa sau 90 ngày không chấm công.</Notice>
+  </>;
+}
+export function AdminPage(props: Props) {
+  const { page, data, session, navigate } = props;
+  if (page === 'overview') return <Overview snapshot={data} session={session} navigate={navigate} />;
+  if (page === 'employees') return <EmployeeList {...props} />;
+  if (page === 'devices') return <DeviceList {...props} />;
+  if (page === 'networks') return <Networks {...props} />;
+  if (page === 'shifts') return <Shifts {...props} />;
+  if (page === 'attendance' || page === 'timesheet') return <AttendancePage {...props} key={page} />;
+  if (page === 'approvals') return <Approvals {...props} />;
+  if (page === 'audit') return <Audit {...props} />;
+  return <SettingsPage {...props} />;
+}
+

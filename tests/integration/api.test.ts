@@ -1,0 +1,222 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp } from '../../apps/api/src/index';
+import { checkActor } from '../../apps/api/src/identity';
+import { AppError } from '../../apps/api/src/http';
+import { digest, hmac, verifyFirebase } from '../../apps/api/src/crypto';
+import type { Device, Credential, Env } from '../../apps/api/src/models';
+import type { Database, Query, Transaction } from '../../apps/api/src/store';
+import { assignmentFor, instant } from '../../packages/shared/attendance';
+import type { Attendance, User } from '../../packages/types';
+
+vi.mock('@simplewebauthn/server', async importOriginal => {
+  const lib = await importOriginal<typeof import('@simplewebauthn/server')>();
+  return { ...lib,
+    verifyRegistrationResponse: vi.fn(async () => ({ verified: true, registrationInfo: {
+      credential: { id: 'Q1JFRA', publicKey: new Uint8Array([1, 2]), counter: 0 },
+      credentialDeviceType: 'multiDevice', credentialBackedUp: true,
+    } })),
+    verifyAuthenticationResponse: vi.fn(async () => ({ verified: true, authenticationInfo: {
+      credentialDeviceType: 'multiDevice', credentialBackedUp: true, newCounter: 1,
+    } })),
+  };
+});
+
+class MemoryDb implements Database {
+  data = new Map<string, object>();
+  private queue: Promise<unknown> = Promise.resolve();
+  async get<T>(path: string) { return structuredClone(this.data.get(path) ?? null) as T | null; }
+  async getMany<T>(paths: string[]) { return Promise.all(paths.map(path => this.get<T>(path))); }
+  async query<T>(collection: string, options: Query = {}) {
+    let rows = [...this.data].filter(([key]) => key.split('/')[0] === collection).map(([, row]) => structuredClone(row) as Record<string, string>);
+    for (const { field, op, value } of options.filters ?? []) rows = rows.filter(row => {
+      if (op === 'EQUAL') return row[field] === value;
+      if (op === 'LESS_THAN') return row[field] < String(value);
+      if (op === 'LESS_THAN_OR_EQUAL') return row[field] <= String(value);
+      return row[field] >= String(value);
+    });
+    const order = options.order;
+    if (order) rows.sort((a, b) => String(a[order.field]).localeCompare(String(b[order.field])) * (order.descending ? -1 : 1));
+    return (options.limit ? rows.slice(0, options.limit) : rows) as T[];
+  }
+  transaction<T>(run: (tx: Transaction) => Promise<T>) {
+    const result = this.queue.then(async () => {
+      const staged = new Map(this.data);
+      const value = await run({
+        get: this.get.bind(this), getMany: this.getMany.bind(this), query: this.query.bind(this),
+        set: (path, data, onlyNew) => {
+          if (onlyNew && staged.has(path)) throw new Error('Duplicate fixture document');
+          staged.set(path, structuredClone(data));
+        },
+        delete: path => { staged.delete(path); },
+      });
+      this.data = staged;
+      return value;
+    });
+    this.queue = result.catch(() => {});
+    return result;
+  }
+}
+
+const day = '2026-11-27';
+const now = instant(day, '10:35');
+const fingerprint = 'known-browser123';
+const fixtureSecret = '2'.repeat(64);
+const employee: User = { id: 'emp', enabled: true, role: 'employee', name: 'Linh', email: 'linh@example.test', team: 'Ca A',
+  createdAt: now, activeDeviceId: 'dev' };
+const admin: User = { ...employee, id: 'adm', role: 'admin', activeDeviceId: undefined, name: 'Minh' };
+const assignment = assignmentFor({ id: 'day', name: 'Ca ngày', start: '08:00', end: '17:00', graceMinutes: 5 }, employee.id, day);
+let db: MemoryDb;
+let env: Env;
+let app: ReturnType<typeof createApp>;
+
+beforeEach(async () => {
+  vi.setSystemTime(new Date(now));
+  db = new MemoryDb();
+  env = { APP_ENV: 'development', WEB_ORIGIN: 'http://localhost:5173', API_ORIGIN: 'http://localhost:8787', RP_ID: 'localhost',
+    FIREBASE_PROJECT_ID: 'dev-test', GOOGLE_SERVICE_EMAIL: '', GOOGLE_PRIVATE_KEY: '',
+    DEVICE_HMAC_KEY: 'fixture-not-for-deployment'.repeat(2), DEV_SOURCE_IP: '203.0.113.15',
+    API_LIMIT: { limit: async () => ({ success: true }) }, SENSITIVE_LIMIT: { limit: async () => ({ success: true }) },
+  };
+  const key = await digest('b2xk');
+  const device: Device = { id: 'dev', userId: 'emp', label: 'Điện thoại', state: 'active', createdAt: now,
+    secretHash: await hmac(env, 'device', fixtureSecret), fingerprintHash: await hmac(env, 'fingerprint', fingerprint),
+    fingerprintUntil: '2027-02-01T00:00:00.000Z', credentialKey: key, credentialType: 'multiDevice', backedUp: true, collision: false };
+  const credential: Credential = { id: key, credentialId: 'b2xk', userId: 'emp', deviceId: 'dev', publicKey: 'AQI=', counter: 0 };
+  db.data.set('users/emp', employee);
+  db.data.set('users/adm', admin);
+  db.data.set('devices/dev', device);
+  db.data.set('webauthnCredentials/' + key, credential);
+  db.data.set('shiftAssignments/' + assignment.id, assignment);
+  db.data.set('networkPolicies/workplace', { networks: [{ id: 'office', name: 'Văn phòng', cidr: '203.0.113.0/24', enabled: true, updatedAt: now }] });
+  app = createApp({ database: () => db, authenticate: async (_env, store, token) => {
+    const match = [employee, admin].find(u => token === u.id.padEnd(40, 'X'));
+    if (!match) throw new AppError(401, 'SIGN_IN', 'Bạn cần đăng nhập.');
+    const actor = { user: match, authTime: Math.floor(Date.parse(now) / 1000) };
+    return { ...actor, user: checkActor(await store.get<User>('users/' + match.id), actor) };
+  } });
+});
+type RequestOptions = { as?: 'emp' | 'adm' | 'anonymous'; method?: string; data?: object; fingerprint?: string; proof?: string; origin?: string };
+function api(path: string, opts: RequestOptions = {}) {
+  const headers = new Headers({
+    Origin: opts.origin ?? env.WEB_ORIGIN, 'X-Device-ID': 'dev', 'X-Device-Proof': opts.proof ?? fixtureSecret,
+    'X-Device-Fingerprint': opts.fingerprint ?? fingerprint,
+  });
+  if (opts.as !== 'anonymous') headers.set('Authorization', 'Bearer ' + (opts.as ?? 'emp').padEnd(40, 'X'));
+  if (opts.data) headers.set('Content-Type', 'application/json');
+  return app.request('/v1' + path, { headers, method: opts.method ?? (opts.data ? 'POST' : 'GET'), body: opts.data && JSON.stringify(opts.data) }, env);
+}
+const webauthn = { id: 'b2xk', rawId: 'b2xk', type: 'public-key', clientExtensionResults: {} };
+const assertion = { ...webauthn, response: { clientDataJSON: 'YQ', authenticatorData: 'Yg', signature: 'Yw' } };
+async function makeChallenge() {
+  const r = await api('/employee/punch/options', { data: { action: 'in' } });
+  expect(r.status).toBe(200);
+  return (await r.json() as { challengeId: string }).challengeId;
+}
+const finish = (challengeId: string) => api('/employee/punch/finish', { data: { challengeId, response: assertion } });
+describe('Xác thực và phân quyền API', () => {
+  it('cho phép đọc phiên và trạng thái ca của thiết bị được duyệt', async () => {
+    const response = await api('/session');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ deviceAccess: true, networkAllowed: true });
+    expect((await api('/employee/home')).status).toBe(200);
+  });
+  it('từ chối token sai định dạng khi dùng bộ xác thực thật', async () => {
+    await expect(verifyFirebase('malformed-token', 'dev-test')).rejects.toMatchObject({ status: 401 });
+  });
+  it('từ chối phiên ẩn danh và origin ngoài danh sách', async () => {
+    expect((await api('/session', { as: 'anonymous' })).status).toBe(401);
+    expect((await api('/session', { origin: 'https://other.example.test' })).status).toBe(403);
+  });
+  it('từ chối người dùng bị vô hiệu hóa', async () => {
+    db.data.set('users/emp', { ...employee, enabled: false });
+    expect((await api('/employee/home')).status).toBe(403);
+  });
+  it('thiết bị pending và revoked không xem được lịch sử', async () => {
+    const original = await db.get<Device>('devices/dev');
+    for (const state of ['pending', 'revoked']) {
+      db.data.set('devices/dev', { ...original, state });
+      const session = await api('/session');
+      expect(await session.json()).toMatchObject({ deviceAccess: false });
+      expect((await api('/employee/history?from=' + day + '&to=' + day)).status).toBe(403);
+    }
+  });
+  it('tín hiệu thay đổi cần đăng ký lại, tín hiệu đúng không thay thế mã trình duyệt', async () => {
+    const session = await api('/session', { fingerprint: 'changed-browser-123' });
+    expect(await session.json()).toMatchObject({ deviceAccess: false, deviceIssue: 'fingerprint_changed' });
+    expect((await api('/employee/punch/options', { data: { action: 'in' }, proof: '3'.repeat(64) })).status).toBe(403);
+  });
+  it('nhân viên không chỉnh sửa bảng công với API quản trị', async () => {
+    const request = await api('/admin/attendance/emp', { method: 'PUT', data: { date: day, checkIn: now, checkOut: null, reason: 'Có lỗi giờ vào.' } });
+    expect(request.status).toBe(403);
+    expect(await db.query('attendance')).toHaveLength(0);
+  });
+});
+describe('Chấm công và đổi thiết bị', () => {
+  it('từ chối ngoài whitelist dù trình duyệt đã được duyệt', async () => {
+    env.DEV_SOURCE_IP = '203.0.114.15';
+    expect((await api('/employee/punch/options', { data: { action: 'in' } })).status).toBe(403);
+  });
+  it('từ chối IP đã đổi sau khi cấp challenge', async () => {
+    const key = await makeChallenge();
+    env.DEV_SOURCE_IP = '203.0.114.15';
+    expect((await finish(key)).status).toBe(403);
+    expect(await db.query('attendance')).toHaveLength(0);
+  });
+  it('chấm công bằng thời điểm server, không nhận giờ phía client', async () => {
+    const key = await makeChallenge();
+    expect((await api('/employee/punch/finish', { data: { challengeId: key, response: assertion, checkIn: '2026-11-27T01:00:00Z' } })).status).toBe(400);
+    const response = await finish(key);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ record: { checkIn: now }, repeated: false });
+  });
+  it('từ chối yêu cầu sau thời hạn challenge', async () => {
+    const key = await makeChallenge();
+    vi.setSystemTime(new Date(Date.parse(now) + 120_001));
+    expect((await finish(key)).status).toBe(409);
+    expect(await db.query('attendance')).toHaveLength(0);
+  });
+  it('ghi giờ ra ca và tổng phút theo đồng hồ server', async () => {
+    expect((await finish(await makeChallenge())).status).toBe(200);
+    const checkoutTime = instant(day, '17:12');
+    vi.setSystemTime(new Date(checkoutTime));
+    const options = await api('/employee/punch/options', { data: { action: 'out' } });
+    expect(options.status).toBe(200);
+    const { challengeId } = await options.json() as { challengeId: string };
+    const response = await finish(challengeId);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ record: { checkIn: now, checkOut: checkoutTime, overtimeMinutes: 12, workedMinutes: 397 } });
+  });
+  it('dùng lại đúng assertion chỉ trả kết quả đã ghi và không tạo bản ghi mới', async () => {
+    const key = await makeChallenge();
+    expect((await finish(key)).status).toBe(200);
+    const retry = await finish(key);
+    expect(await retry.json()).toMatchObject({ repeated: true });
+    const audit = await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'attendance.in' }] });
+    expect(audit).toHaveLength(1);
+    expect((await api('/employee/punch/finish', { data: { challengeId: key, response: { ...assertion, response: { ...assertion.response, signature: 'ZA' } } } })).status).toBe(409);
+  });
+  it('chỉ một giao dịch thành công khi hai challenge vào ca được gửi đồng thời', async () => {
+    const [a, b] = await Promise.all([makeChallenge(), makeChallenge()]);
+    const both = await Promise.all([finish(a), finish(b)]);
+    expect(both.map(r => r.status).sort()).toEqual([200, 409]);
+    expect(await db.query<Attendance>('attendance')).toHaveLength(1);
+    expect((await api('/employee/punch/options', { data: { action: 'in' } })).status).toBe(409);
+  });
+  it('phát hiện trùng fingerprint hỗ trợ review và duyệt sẽ thu hồi thiết bị cũ', async () => {
+    db.data.set('devices/other', { ...(await db.get<Device>('devices/dev')), id: 'other', userId: 'other-user' });
+    const options = await api('/device/register/options', { data: { label: 'Điện thoại mới', reason: 'Đổi sang thiết bị mới.', fingerprint } });
+    expect(options.status).toBe(200);
+    const { challengeId } = await options.json() as { challengeId: string };
+    const registration = await api('/device/register/finish', { data: { challengeId,
+      response: { ...webauthn, response: { clientDataJSON: 'YQ', attestationObject: 'Yg' } },
+    } });
+    expect(registration.status).toBe(201);
+    const { device } = await registration.json() as { device: Device };
+    expect(device.collision).toBe(true);
+    expect((await api('/admin/device-requests/' + device.id, { as: 'adm', data: { approve: true, reason: 'Đã kiểm tra với nhân viên.' } })).status).toBe(200);
+    expect(await db.get('devices/dev')).toMatchObject({ state: 'revoked', secretHash: '' });
+    expect(await db.get('users/emp')).toMatchObject({ activeDeviceId: device.id });
+    expect((await api('/employee/home')).status).toBe(403);
+  });
+});
+

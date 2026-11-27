@@ -1,0 +1,47 @@
+import { z } from 'zod';
+export const id = z.string().regex(/^[A-Za-z0-9_~-]{1,210}$/);
+export const date = z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(value => {
+  const instant = new Date(value + 'T00:00:00Z');
+  return Number.isFinite(+instant) && instant.toISOString().slice(0, 10) === value;
+});
+const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const text = (max = 100) => z.string().trim().min(1).max(max);
+export const reason = z.string().trim().min(5).max(400);
+export const fingerprint = z.string().regex(/^[a-zA-Z0-9_-]{8,128}$/);
+export const deviceSecret = z.string().regex(/^[a-f0-9]{64}$/);
+export const action = z.enum(['in', 'out']);
+export const employeeForm = z.object({ name: text(), email: z.email().max(160).transform(s => s.trim().toLowerCase()), team: text(), password: z.string().min(12).max(128) }).strict();
+export const employeeUpdate = z.object({ name: text(), team: text(), enabled: z.boolean() }).strict();
+export const enrollOptions = z.object({ label: text(60), reason, fingerprint }).strict();
+const encoded = z.string().regex(/^[A-Za-z0-9_-]+$/).max(24576);
+const baseCredential = {
+  id: encoded.max(1400), rawId: encoded.max(1400), type: z.literal('public-key'),
+  clientExtensionResults: z.object({}).strip(),
+  authenticatorAttachment: z.enum(['platform', 'cross-platform']).optional(),
+};
+export const enrollFinish = z.object({
+  challengeId: id, response: z.object({
+    ...baseCredential,
+    response: z.object({
+      clientDataJSON: encoded, attestationObject: encoded,
+      transports: z.array(z.enum(['ble', 'cable', 'hybrid', 'internal', 'nfc', 'smart-card', 'usb'])).max(8).optional(),
+    }),
+  }),
+}).strict();
+export const punchFinish = z.object({
+  challengeId: id, response: z.object({
+    ...baseCredential,
+    response: z.object({ clientDataJSON: encoded, authenticatorData: encoded, signature: encoded, userHandle: encoded.optional() }),
+  }),
+}).strict();
+export const shiftForm = z.object({ name: text(), start: time, end: time, graceMinutes: z.number().int().min(0).max(120) })
+  .strict().refine(row => row.start !== row.end);
+export const assignmentForm = z.object({ userId: id, date, shiftId: id }).strict();
+export const networkForm = z.object({ name: text(), cidr: z.string().trim().max(80), enabled: z.boolean() }).strict();
+export const adjustmentForm = z.object({
+  date, checkIn: z.iso.datetime({ precision: 3 }), checkOut: z.iso.datetime({ precision: 3 }).nullable(), reason,
+}).strict();
+export const decisionForm = z.object({ approve: z.boolean(), reason }).strict();
+export const settingsForm = z.object({ workplaceName: text(), address: z.string().trim().max(240) }).strict();
+export const dateRange = z.object({ from: date, to: date }).refine(q => q.from <= q.to && Date.parse(q.to) - Date.parse(q.from) <= 100 * 86400000);
+

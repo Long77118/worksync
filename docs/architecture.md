@@ -1,0 +1,44 @@
+# Kiến trúc và dữ liệu
+
+## Luồng xác thực
+
+Firebase Email/Password cấp ID Token. Worker xác minh JWT RS256 bằng JWKS Firebase, kiểm tra project, issuer, audience, subject và thời gian, rồi tra hồ sơ Firestore và trạng thái tài khoản tại Identity Platform. Vai trò đến từ hồ sơ do server quản lý. Rules Firestore từ chối truy cập trực tiếp từ mọi Firebase client. Worker kiểm tra quyền theo API và theo người sở hữu bản ghi vì service account chịu chính sách IAM.
+
+Nhân viên chưa duyệt chỉ nhận màn hình đăng ký hoặc phục hồi, với thông tin phiên tối thiểu. Khi đăng ký, trình duyệt gửi FingerprintJS visitorId. Worker dùng HMAC riêng theo mục đích, tạo ID và mã bí mật trình duyệt ngẫu nhiên, xác minh passkey, ghi yêu cầu chờ duyệt và lưu khóa công khai. Duyệt yêu cầu đổi thiết bị sẽ thu hồi credential và mã liên kết cũ trong cùng giao dịch. Tín hiệu trùng giữa các tài khoản được ghi cờ để quản trị viên xác minh. Fingerprint thay đổi trong thời gian lưu yêu cầu đăng ký lại.
+
+Passkey có thể đồng bộ qua hệ sinh thái trình duyệt hoặc điện thoại. Worker ghi cờ WebAuthn backup eligibility và backup state, yêu cầu mã trình duyệt và xác minh người dùng ở mỗi lượt chấm công. Trong V1, mã trình duyệt nằm trong local storage của origin ứng dụng. Quyền kiểm soát hồ sơ trình duyệt, tài khoản đồng bộ passkey hoặc môi trường máy đã bị xâm phạm làm suy yếu tín hiệu liên kết. WorkSync kiểm tra trình duyệt đã được duyệt và không có cam kết nhận diện phần cứng.
+
+Worker xác minh loại challenge, origin, RP ID và user verification, rồi kiểm tra chữ ký với khóa công khai và bộ đếm passkey khi chấm công. Challenge sống hai phút. Một lần gửi lại cùng assertion có thể nhận lại kết quả trong thời gian này, trong khi challenge chỉ tạo một lượt ghi. Giao dịch đọc lại bảng công, ca, hồ sơ, thiết bị và whitelist để đồng bộ với thay đổi đồng thời. Mọi thời điểm tính công dùng đồng hồ Worker.
+
+## Quy tắc ca
+
+Mỗi nhân viên được phân tối đa một ca theo ngày bắt đầu. Mẫu ca có thể qua đêm. Bản phân ca lưu ảnh chụp tên, giờ và dung sai để thay đổi mẫu không sửa lịch sử. Check-in mở trước giờ bắt đầu 60 phút và đóng tại giờ kết thúc ca. Check-out có thể thực hiện đến 4 giờ sau khi ca kết thúc. Hệ thống ưu tiên ca còn mở trước khi cho phép vào ca mới. Ca hết hạn thiếu giờ được đánh dấu quên vào hoặc quên ra. Tổng giờ làm dùng các lượt đã đóng, tính theo phút. Điều chỉnh phải có lý do và được quản trị viên ghi trực tiếp hoặc phê duyệt. Dữ liệu thời điểm là ISO UTC. Ngày công theo Asia/Ho_Chi_Minh.
+
+## Schema
+
+| Collection | Khóa | Trường chính |
+| --- | --- | --- |
+| users | UID Firebase | id, name, email, role, team, enabled, activeDeviceId, pendingDeviceId, validAfter, provisioning |
+| devices | UUID | userId, state, label, secretHash, fingerprintHash, fingerprintUntil, credentialKey, credentialType, backedUp, collision |
+| webauthnCredentials | SHA-256 của credential ID | userId, deviceId, credentialId, publicKey, counter |
+| authChallenges | UUID | userId, kind, value, expiresAt, deviceId, assignmentId, usedAt, assertionHash, result |
+| workplaces | main | workplaceName, address |
+| networkPolicies | workplace | networks với id, name, cidr, enabled, updatedAt |
+| shifts | UUID | name, start, end, graceMinutes |
+| shiftAssignments | UID~YYYY-MM-DD | userId, date, shiftId, name, startsAt, endsAt, graceMinutes |
+| attendance | UID~YYYY-MM-DD | userId, date, assignmentId, startsAt, endsAt, checkIn, checkOut, workedMinutes, lateMinutes, earlyMinutes, overtimeMinutes, adjusted |
+| deviceRequests | ID thiết bị | userId, deviceId, reason, createdAt, status, decidedAt, decisionReason |
+| attendanceRequests | UID~YYYY-MM-DD | userId, date, checkIn, checkOut, reason, status, createdAt, decidedAt, decisionReason |
+| auditLogs | UUID | actor, action, target, at, detail |
+
+Các truy vấn theo nhân viên và ngày sử dụng chỉ mục ghép. Một yêu cầu điều chỉnh chờ xử lý cho mỗi ca. Lịch sử quyết định được giữ trong audit. Cấu hình nơi làm việc đặt tại workplaces/main. Luồng xác minh kết nối có thể mở rộng bằng cách bổ sung bộ xác minh nội bộ ở lớp network, và các tín hiệu tương lai có thể đi vào bước xác thực trước khi ghi attendance.
+
+## Mạng, quyền riêng tư và vận hành
+
+- Xác thực IP dùng CF-Connecting-IP của request tại custom domain Worker. Không dùng dữ liệu địa chỉ do frontend khai. Giữ API ở tuyến Cloudflare trực tiếp, không đặt Worker proxy cùng zone trước nó. Tắt Pseudo IPv4 chế độ ghi đè.
+- IP/CIDR xác định điểm ra Internet. VPN, proxy và CGNAT có thể chung điểm ra. Địa chỉ động cần được quản trị viên xác minh và cập nhật thủ công. 4G/5G chỉ được chấp nhận khi IP thực nằm trong whitelist. Trình duyệt không thu SSID, MAC hoặc vị trí GPS.
+- Kiểm tra IP khi mở phiên và khi chấm công. Ứng dụng không theo dõi vị trí hoặc chấm công tự động trong nền. Service worker cache asset giao diện, không cache hoặc gửi lại API chấm công.
+- Tín hiệu trình duyệt được băm và xóa bằng cron sau 90 ngày kể từ đăng ký hoặc lần chấm công gần nhất. Challenge hết hạn được dọn hằng ngày. Khi thu hồi, Worker xóa khóa công khai và mã liên kết ngay. Thiết bị tự xử lý PIN hoặc sinh trắc học của passkey. V1 không lưu mẫu sinh trắc học.
+- Audit ghi lý do điều chỉnh và thay đổi chính sách, không ghi mật khẩu, token, khóa, fingerprint hoặc IP mỗi lần chấm công. Lịch sử mạng lưu CIDR do quản trị viên cấu hình. Nhật ký từ giao diện chỉ đọc. Quản lý thời hạn lưu hồ sơ bảng công và audit theo chính sách của doanh nghiệp.
+- CORS chỉ chấp nhận origin ứng dụng. Rate limit Cloudflare chống quá tải theo IP và người dùng với bộ đếm theo điểm hiện diện. Tắt lưu request body trong dịch vụ log. Bảo vệ tài khoản quản trị bằng kiểm soát đăng nhập của nhà cung cấp danh tính và cấp IAM tối thiểu.
+
