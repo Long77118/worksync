@@ -106,9 +106,10 @@ export function demoClient(): Client {
     const path = new URL(url, 'https://example.test');
     const input = (values ?? {}) as Record<string, unknown>;
     if (path.pathname === '/session') {
+      const deviceAccess = role === 'admin' || Boolean(access());
       const session: Session = { user: user(), now: now(), device: role === 'employee'
         ? access() ?? data.devices.find(d => d.userId === user().id) ?? null : null,
-        deviceAccess: role === 'admin' || Boolean(access()), networkAllowed: Boolean(network()),
+        deviceAccess, networkAllowed: Boolean(network()), sourceIp: deviceAccess ? data.sourceIp : null,
         networkName: network()?.name ?? null, workplaceName: data.settings.workplaceName };
       return session as T;
     }

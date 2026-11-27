@@ -10,7 +10,7 @@ import { asText, Avatar, Badge, dd, hm, hms, Loading, longDate, type ModalConten
 export const employeeTitle: Record<string, string> = { home: 'Trang chủ', history: 'Lịch sử', myDevice: 'Thiết bị', profile: 'Hồ sơ' };
 interface Props {
   page: string; client: Client; session: Session; home: EmployeeHome | null; online: boolean;
-  refresh(): void; open(content: ModalContent): void; notify(message: string, error?: boolean): void;
+  refresh(): void; refreshing: boolean; open(content: ModalContent): void; notify(message: string, error?: boolean): void;
   theme: string; setTheme(theme: string): void;
 }
 function LiveClock({ server }: { server: string }) {
@@ -39,7 +39,7 @@ function Worked({ row, server }: { row?: Attendance; server: string }) {
   }, [server, start, closed]);
   return <b>{duration(closed ? total ?? 0 : start ? minutes : 0)}</b>;
 }
-function Home({ client, session, home, online, notify, refresh }: Props) {
+function Home({ client, session, home, online, notify, refresh, refreshing }: Props) {
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<(() => Promise<Attendance>)>();
   const action = home?.action;
@@ -77,9 +77,13 @@ function Home({ client, session, home, online, notify, refresh }: Props) {
         <div><ShieldCheck size={19} /> Tài khoản <Badge tone="green" dot={false}><ValidationMark positive /> Đang hoạt động</Badge></div>
         <div><Smartphone size={19} /> Thiết bị <Badge tone="green" dot={false}><ValidationMark positive /> Đã duyệt</Badge></div>
         <div><Wifi size={19} /> Mạng làm việc <Badge tone={online && session.networkAllowed ? 'green' : 'amber'} dot={false}><ValidationMark positive={online && session.networkAllowed} />
-          {online && session.networkAllowed ? 'Đã xác minh' : 'Chưa xác minh'}</Badge></div>
+          {!online ? 'Mất kết nối' : session.networkAllowed ? 'Đã xác minh' : 'Chưa xác minh'}</Badge></div>
       </div>
-      {!session.networkAllowed && <p className="card-note">Kết nối mạng đã được duyệt, sau đó nhấn nút làm mới ở phía trên.</p>}
+      {online && !session.networkAllowed && <div className="card-note network-help">
+        {session.sourceIp && <p>IP hiện tại: <code>{session.sourceIp}</code>. IP này chưa khớp danh sách mạng được phép.</p>}
+        <p>Kết nối mạng đã được duyệt hoặc gửi IP này cho quản trị viên.</p>
+        <button className="link-button" onClick={refresh} disabled={refreshing}>{refreshing ? 'Đang kiểm tra…' : 'Kiểm tra lại mạng'}</button>
+      </div>}
     </section>
     <section className="card employee-card"><div className="card-head"><div><h2>Ca làm hôm nay</h2><p>{shift ? shift.name : 'Chưa có ca làm'}</p></div>{shift && <Status code={statusFor(shift, row, session.now)} />}</div>
       <div className="employee-times"><div><span>Giờ vào</span><b>{hm(row?.checkIn)}</b></div><div><span>Giờ ra</span><b>{hm(row?.checkOut)}</b></div><div><span>Giờ đã làm</span><Worked row={row} server={session.now} /></div></div>

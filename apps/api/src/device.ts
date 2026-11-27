@@ -56,7 +56,7 @@ export async function session(db: Reader, user: User, binding: Proof | null, sou
   return {
     user: { id: user.id, email: user.email, name: user.name, team: user.team, role: user.role, enabled: true, createdAt: user.createdAt },
     now, device: known ? deviceView(known) : null, deviceAccess: access,
-    networkAllowed: Boolean(network), networkName: network?.name ?? null,
+    networkAllowed: Boolean(network), networkName: network?.name ?? null, sourceIp: access ? source : null,
     workplaceName: work?.workplaceName ?? defaultSettings.workplaceName,
     deviceIssue: access ? undefined : issue ?? 'device_required',
   };

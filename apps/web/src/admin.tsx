@@ -78,9 +78,13 @@ function DeviceList({ client, data, open, navigate }: Props) {
   </>;
 }
 function Networks({ client, data, open, notify, session }: Props) {
+  const [checking, setChecking] = useState(false);
+  const [checked, setChecked] = useState<{ at: string; ip: string | null; networkName: string | null }>();
+  const connection = checked?.at === session.now
+    ? checked : { ip: session.sourceIp ?? data.sourceIp, networkName: session.networkName };
   const change = (network?: Network, useCurrent = false) => open({
     title: network ? 'Chỉnh sửa mạng' : useCurrent ? 'Đăng ký mạng hiện tại' : 'Thêm mạng làm việc',
-    note: useCurrent ? 'Máy chủ sẽ dùng IP nguồn đã xác minh từ Cloudflare.' : 'Bạn có thể nhập IPv4, IPv6 hoặc một dải CIDR cụ thể.',
+    note: useCurrent ? 'Máy chủ sẽ lưu IP công cộng của chính thiết bị đang dùng. Hãy mở trang này trên đúng kết nối cần cho phép.' : 'Nhập IP công cộng hoặc CIDR đã được xác nhận. IP nội bộ của thiết bị sẽ không khớp IP nguồn mà WorkSync nhận.',
     fields: [textField('name', 'Tên mạng', network?.name),
       ...(!useCurrent ? [textField('cidr', 'IP hoặc CIDR', network?.cidr)] : []),
       { name: 'enabled', label: 'Cho phép chấm công từ mạng này', type: 'checkbox', value: network?.enabled ?? true }],
@@ -90,16 +94,19 @@ function Networks({ client, data, open, notify, session }: Props) {
     },
   });
   async function test() {
+    setChecking(true);
     try {
       const result = await client.call<{ ip: string | null; match: Network | null }>('/admin/network/test');
+      setChecked({ at: session.now, ip: result.ip, networkName: result.match?.name ?? null });
       notify(result.match ? 'Kết nối được phép qua ' + result.match.name + '.' : 'Kết nối hiện tại chưa được cấp quyền.', !result.match);
     } catch (error) { notify(errorText(error), true); }
+    finally { setChecking(false); }
   }
   return <>
     <PageTitle title="Mạng làm việc" subtitle="Cấu hình các kết nối Internet được phép chấm công."><button className="button primary" onClick={() => change()}><Plus size={17} /> Thêm mạng</button></PageTitle>
     <section className="card network-card"><span className="metric-icon metric-indigo"><Wifi size={21} /></span><div><h2>Kết nối hiện tại</h2>
-      <p>{data.sourceIp ?? 'Không nhận được IP nguồn'} · {session.networkAllowed ? session.networkName : 'Chưa được cấp quyền'}</p></div>
-      <div className="inline-actions"><button className="button" onClick={() => void test()}>Kiểm tra kết nối</button><button className="button" disabled={!data.sourceIp} onClick={() => change(undefined, true)}>Đăng ký IP hiện tại</button></div>
+      <p aria-live="polite">{connection.ip ?? 'Không nhận được IP nguồn'} · {connection.networkName ?? 'Chưa được cấp quyền'}</p></div>
+      <div className="inline-actions"><button className="button" disabled={checking} onClick={() => void test()}>{checking ? 'Đang kiểm tra…' : 'Kiểm tra kết nối'}</button><button className="button" disabled={!connection.ip} onClick={() => change(undefined, true)}>Đăng ký IP hiện tại</button></div>
     </section>
     <EditSection title="Danh sách mạng"><Table headers={['Tên mạng', 'IP / CIDR', 'Trạng thái', 'Cập nhật', 'Thao tác']} rows={data.networks.map(n => ({
       key: n.id, cells: [<b>{n.name}</b>, <code>{n.cidr}</code>, <Badge tone={n.enabled ? 'green' : 'gray'}>{n.enabled ? 'Đang bật' : 'Đã tắt'}</Badge>,

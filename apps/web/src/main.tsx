@@ -207,7 +207,7 @@ function App() {
             {admin && active !== 'profile' ? data ? <AdminPage page={active} client={client} data={data} session={session}
               navigate={navigate} open={setModal} notify={notify} range={range ?? rangeFor(session.now)} setRange={setRange} /> : !error && <Loading />
               : <EmployeePage page={active} client={client} session={session} home={home} online={online} refresh={refresh}
-                open={setModal} notify={notify} theme={theme} setTheme={setTheme} />}
+                refreshing={loading} open={setModal} notify={notify} theme={theme} setTheme={setTheme} />}
           </motion.div>
         </main>
         {!admin && !restricted && <nav className="bottom-nav" aria-label="Điều hướng nhân viên">

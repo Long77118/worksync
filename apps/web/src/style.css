@@ -234,6 +234,8 @@ input:not([type="checkbox"]),textarea,select { border:1px solid var(--line); pad
 .checks > div { display:grid; grid-template-columns:19px 1fr auto; gap:8px; align-items:center; min-height:39px; border-top:1px solid var(--line); color:var(--soft); font-size:12px; }
 .employee-card .badge { font-size:10px; }
 .card-note { padding:5px 16px 12px; }
+.network-help code { overflow-wrap:anywhere; }
+.network-help .link-button { margin-top:3px; }
 .employee-times { display:grid; grid-template-columns:repeat(3,1fr); padding:9px 16px 11px; text-align:center; gap:8px; }
 .employee-times div { display:grid; gap:4px; }.employee-times span,.history-metric span { font-size:11px; color:var(--muted); }
 .employee-times b { font-size:17px; }.punch { min-height:47px; width:calc(100% - 32px); margin:0 16px 15px; font-size:13px; }

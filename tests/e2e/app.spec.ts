@@ -38,6 +38,21 @@ test('bản demo tải font và khóa lượt chấm công khi offline', async (
   await expect(page.getByText('Mất Internet. WorkSync chưa thể xác thực chấm công.')).toBeVisible();
   await expect(punch).toBeDisabled();
 });
+test('nhân viên xem IP và kiểm tra lại khi mạng chưa được phép', async ({ page }, testInfo) => {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Tổng quan' })).toBeVisible();
+  if (testInfo.project.name !== 'desktop') await page.getByRole('button', { name: 'Mở menu' }).click();
+  await page.getByRole('button', { name: 'Mạng làm việc', exact: true }).click();
+  await page.getByRole('button', { name: 'Sửa mạng Văn phòng chính' }).click();
+  await page.getByRole('checkbox', { name: 'Cho phép chấm công từ mạng này' }).uncheck();
+  await page.getByRole('dialog').getByRole('button', { name: 'Lưu thay đổi' }).click();
+  await expect(page.getByText('Đã tắt', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Chế độ demo' }).click();
+  await expect(page.getByText(/IP hiện tại: 203\.0\.113\.24/)).toBeVisible();
+  await page.getByRole('button', { name: 'Kiểm tra lại mạng' }).click();
+  await expect(page.getByText('Chưa xác minh', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Chấm công ra ca' })).toBeDisabled();
+});
 test('bảng công: lọc tháng và tải tệp XLSX', async ({ page, browserName }, testInfo) => {
   await page.addInitScript(() => {
     const create = URL.createObjectURL.bind(URL);

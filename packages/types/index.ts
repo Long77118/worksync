@@ -42,7 +42,7 @@ export interface Audit {
 export interface Settings { workplaceName: string; address: string }
 export interface Session {
   user: User; now: string; device: DeviceView | null; deviceAccess: boolean;
-  networkAllowed: boolean; networkName: string | null; workplaceName: string;
+  networkAllowed: boolean; networkName: string | null; sourceIp: string | null; workplaceName: string;
   deviceIssue?: 'fingerprint_changed' | 'device_required';
 }
 export interface EmployeeHome {

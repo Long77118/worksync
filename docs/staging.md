@@ -51,7 +51,7 @@ Chạy workflow **Deploy staging** trên nhánh `staging` lần đầu. Các l�
 ## Kiểm tra trên điện thoại
 
 1. Mở URL Pages trên Safari hoặc Chrome. Dùng quản trị viên để tạo tài khoản thử và phân ca cho ngày hiện tại.
-2. Trên mạng Wi-Fi sẽ dùng để thử, chọn **Mạng làm việc → Đăng ký IP hiện tại** từ máy hoặc điện thoại quản trị. Thiết bị nhân viên phải dùng một IP khớp danh sách cho phép. Nếu mạng có IPv6, dùng chức năng kiểm tra kết nối để xác nhận IP phía Cloudflare.
+2. Trên đúng kết nối sẽ dùng để thử, đăng nhập quản trị và chọn **Mạng làm việc → Đăng ký IP hiện tại**. Khi thử 4G/5G, tắt Wi-Fi và thao tác trực tiếp trên điện thoại. Nút lưu lấy IP công cộng tại Cloudflare, còn IP nội bộ trong cài đặt điện thoại sẽ không khớp. Khi nhân viên thấy **Chưa xác minh**, đối chiếu **IP hiện tại** trên điện thoại với danh sách mạng và bấm **Kiểm tra lại mạng** sau khi đổi kết nối. IPv4 /32 và IPv6 /128 chỉ khớp một địa chỉ. Nếu nhà mạng đổi IP, đăng ký lại IP mới để thử. Dùng Wi-Fi có IP công cộng riêng ổn định cho mạng làm việc thực tế.
 3. Đăng nhập tài khoản nhân viên trên điện thoại, tạo passkey rồi duyệt yêu cầu bằng quản trị viên. Thử vào ca, ra ca, tải lại để kiểm tra trạng thái và chuyển sang mạng khác để kiểm tra hành vi từ chối khi IP ngoài danh sách.
 4. Sửa code, commit và push lên `staging`. Đợi GitHub Actions xanh rồi tải lại URL Pages hiện tại. Giữ nguyên URL trong suốt quá trình thử passkey.
 

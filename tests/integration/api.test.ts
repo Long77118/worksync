@@ -117,7 +117,7 @@ describe('Xác thực và phân quyền API', () => {
   it('cho phép đọc phiên và trạng thái ca của thiết bị được duyệt', async () => {
     const response = await api('/session');
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ deviceAccess: true, networkAllowed: true });
+    expect(await response.json()).toMatchObject({ deviceAccess: true, networkAllowed: true, sourceIp: env.DEV_SOURCE_IP });
     expect((await api('/employee/home')).status).toBe(200);
   });
   it('từ chối token sai định dạng khi dùng bộ xác thực thật', async () => {
