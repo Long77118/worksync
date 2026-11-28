@@ -46,6 +46,8 @@ test('quản trị: duyệt một thiết bị và cập nhật trạng thái', 
   await row.getByRole('button', { name: 'Duyệt', exact: true }).click();
   await page.getByRole('textbox', { name: 'Lý do' }).fill('Đã đối chiếu thiết bị với nhân viên.');
   await page.getByRole('dialog').getByRole('button', { name: 'Phê duyệt' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Đã duyệt yêu cầu.' })).toBeVisible();
+  await page.getByRole('button', { name: 'Tất cả', exact: true }).click();
   await expect(row.getByText('Đã duyệt')).toBeVisible();
 });
 test('nhân viên: xem ca, xác nhận ra ca và kiểm tra lịch sử', async ({ page }) => {
@@ -53,7 +55,7 @@ test('nhân viên: xem ca, xác nhận ra ca và kiểm tra lịch sử', async 
   await page.getByRole('button', { name: 'Chế độ demo' }).click();
   await expect(page.getByRole('heading', { name: 'Xin chào, Linh!' })).toBeVisible();
   await page.getByRole('button', { name: 'Chấm công ra ca' }).click();
-  await expect(page.getByRole('status').filter({ hasText: 'Đã ra ca lúc' })).toBeVisible();
+  await expect(page.getByRole('status', { name: 'Lượt chấm gần nhất' })).toContainText('Đã ra ca lúc');
   await page.getByRole('button', { name: 'Lịch sử', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Lịch sử chấm công' })).toBeVisible();
   await expect(page.getByText('Ngày đi làm')).toBeVisible();
@@ -126,14 +128,64 @@ test('nhân viên: xem tổng giờ và chọn điều chỉnh đúng ca trong c
   await page.getByRole('button', { name: 'Lịch sử', exact: true }).click();
   await page.getByRole('button', { name: '26/11/2026, đã vào 2 ca' }).click();
   await expect(page.getByText('Tổng giờ đã làm · 12g 0p')).toBeVisible();
-  await expect(page.getByRole('row', { name: /Ca 1 · Ca sáng/ })).toBeVisible();
-  const afternoon = page.getByRole('row', { name: /Ca 2 · Ca chiều/ });
+  await expect(page.getByRole('article', { name: /Ca 1 · Ca sáng/ })).toBeVisible();
+  const afternoon = page.getByRole('article', { name: /Ca 2 · Ca chiều/ });
   await afternoon.getByRole('button', { name: 'Điều chỉnh' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByLabel('Ca làm việc')).toHaveValue('emp1~2026-11-26~2');
   await dialog.getByRole('textbox', { name: 'Lý do' }).fill('Xin kiểm tra giờ ra ca chiều.');
   await dialog.getByRole('button', { name: 'Gửi yêu cầu' }).click();
-  await expect(page.getByRole('row', { name: /Ca 2 · Ca chiều.*Xin kiểm tra giờ ra ca chiều/ })).toBeVisible();
+  await expect(page.getByRole('article', { name: /Ca 2 · Ca chiều/ }).filter({ hasText: 'Xin kiểm tra giờ ra ca chiều.' })).toBeVisible();
+});
+test('nhân viên: nút chấm công bấm được ngay ở 360 px và giữ biên nhận giữa các ca', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Chế độ demo' }).click();
+  const punch = page.getByRole('button', { name: 'Chấm công ra ca' });
+  await expect(punch).toBeVisible();
+  expect(await punch.evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    const middle = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return Boolean(middle && button.contains(middle) && rect.bottom <= innerHeight);
+  })).toBe(true);
+  await punch.click();
+  await expect(page.getByRole('heading', { name: 'Nghỉ giữa hai ca' })).toBeVisible();
+  await expect(page.getByText('Có thể chấm vào từ 12:00.', { exact: false })).toBeVisible();
+  const receipt = page.getByRole('status', { name: 'Lượt chấm gần nhất' });
+  await expect(receipt).toContainText('Đã ra ca lúc');
+  await expect(receipt).toContainText('Ca sáng');
+  await page.getByRole('button', { name: 'Lịch sử', exact: true }).click();
+  await page.getByRole('button', { name: 'Chấm công', exact: true }).click();
+  await expect(receipt).toContainText('Đã ra ca lúc');
+});
+test('quản trị: menu và hộp thoại điều hướng được bằng bàn phím', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#employees');
+  const trigger = page.getByRole('button', { name: 'Mở menu', exact: true });
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  const drawer = page.getByRole('dialog', { name: 'Menu quản trị' });
+  await expect(drawer.getByRole('button', { name: 'Nhân viên', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(drawer).toBeHidden();
+  await expect(trigger).toBeFocused();
+  const add = page.getByRole('button', { name: 'Thêm nhân viên' });
+  await add.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog').getByLabel('Họ và tên')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(add).toBeFocused();
+});
+test('quản trị: bảng công phân trang và chỉ áp dụng một kỳ lọc', async ({ page }) => {
+  await page.goto('/#timesheet');
+  const table = page.getByRole('table');
+  await expect(table.getByRole('row')).toHaveCount(21);
+  await page.getByRole('button', { name: 'Trang sau' }).click();
+  await expect(page.getByText('Trang 2/', { exact: false })).toBeVisible();
+  await page.getByLabel('Tháng', { exact: true }).fill('2026-11');
+  await page.getByLabel('Ngày', { exact: true }).fill('2026-11-26');
+  await expect(page.getByLabel('Tháng', { exact: true })).toHaveValue('');
+  await expect(page.getByText('Trang 1/', { exact: false })).toBeVisible();
 });
 test('bản demo tải font và khóa lượt chấm công khi offline', async ({ page, context }) => {
   await page.goto('/');

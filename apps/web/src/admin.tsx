@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CalendarDays, Download, ListFilter, Pencil, Plus, Search, ShieldCheck, Trash2, Wifi, X } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, Download, Pencil, Plus, Search, ShieldCheck, Trash2, Wifi, X } from 'lucide-react';
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, Network, Session, Shift, User,
 } from '../../../packages/types';
@@ -19,7 +19,7 @@ export const adminTitle: Record<string, string> = {
 interface Props {
   page: string; client: Client; data: AdminSnapshot; session: Session; navigate(page: string): void;
   open(content: ModalContent): void; notify(message: string, error?: boolean): void;
-  range: { from: string; to: string }; setRange(range: { from: string; to: string }): void;
+  range: { from: string; to: string }; setRange(range: { from: string; to: string }): void; loading: boolean;
 }
 const reasonField: Field = { name: 'reason', label: 'Lý do', type: 'textarea', minLength: 5, placeholder: 'Nhập lý do để lưu vào nhật ký' };
 const employeeOptions = (staff: User[]) => staff.map(u => ({ value: u.id, label: u.name }));
@@ -71,7 +71,7 @@ function EmployeeList({ client, data, open }: Props) {
     <PageTitle title="Nhân viên" subtitle="Quản lý tài khoản và quyền truy cập của nhân viên."><button className="button primary" onClick={() => change()}><Plus size={17} /> Thêm nhân viên</button></PageTitle>
     <EditSection title="Danh sách nhân viên" subtitle={staff.length + ' tài khoản'}
       action={<label className="search"><Search size={17} /><input aria-label="Tìm nhân viên" placeholder="Tìm nhân viên" value={query} onChange={e => setQuery(e.target.value)} /></label>}>
-      <Table headers={['Họ và tên', 'Tài khoản', 'Trạng thái', 'Ngày tạo', 'Thao tác']} rows={filtered.map((u, i) => ({
+      <Table mobileCards headers={['Họ và tên', 'Tài khoản', 'Trạng thái', 'Ngày tạo', 'Thao tác']} rows={filtered.map((u, i) => ({
         key: u.id, cells: [<Person user={u} fallback={u.name} index={i} />, u.phone ?? u.email ?? '—',
           <Badge tone={u.deletionRequestedAt ? 'amber' : u.enabled ? 'green' : 'gray'}>
             {u.deletionRequestedAt ? 'Đang xóa' : u.enabled ? 'Hoạt động' : 'Vô hiệu hóa'}</Badge>,
@@ -92,7 +92,7 @@ function DeviceList({ client, data, open, navigate }: Props) {
   return <>
     <PageTitle title="Thiết bị" subtitle="Theo dõi các trình duyệt và passkey đã đăng ký."><button className="button primary" onClick={() => navigate('approvals')}><ShieldCheck size={17} /> Duyệt thiết bị</button></PageTitle>
     <EditSection title="Thiết bị đã đăng ký">
-      <Table headers={['Thiết bị', 'Nhân viên', 'Passkey', 'Đăng ký', 'Trạng thái', 'Thao tác']} rows={data.devices.map(d => ({
+      <Table mobileCards headers={['Thiết bị', 'Nhân viên', 'Passkey', 'Đăng ký', 'Trạng thái', 'Thao tác']} rows={data.devices.map(d => ({
         key: d.id, cells: [<div className="stack-cell"><b>{d.label}</b>{d.collision && <small className="attention">Tín hiệu trùng · cần kiểm tra</small>}</div>,
           personName(data.staff, d.userId), d.credentialType === 'multiDevice' ? (d.backedUp ? 'Đã đồng bộ' : 'Có thể đồng bộ') : 'Một trình xác thực',
           dd(d.createdAt), <Badge tone={states[d.state][0]}>{states[d.state][1]}</Badge>,
@@ -130,17 +130,44 @@ function Networks({ client, data, open, notify, session }: Props) {
       <p>{data.sourceIp ?? 'Không nhận được IP nguồn'} · {session.networkAllowed ? session.networkName : 'Chưa được cấp quyền'}</p></div>
       <div className="inline-actions"><button className="button" onClick={() => void test()}>Kiểm tra kết nối</button><button className="button" disabled={!data.sourceIp} onClick={() => change(undefined, true)}>Đăng ký IP hiện tại</button></div>
     </section>
-    <EditSection title="Danh sách mạng"><Table headers={['Tên mạng', 'IP / CIDR', 'Trạng thái', 'Cập nhật', 'Thao tác']} rows={data.networks.map(n => ({
+    <EditSection title="Danh sách mạng"><Table mobileCards headers={['Tên mạng', 'IP / CIDR', 'Trạng thái', 'Cập nhật', 'Thao tác']} rows={data.networks.map(n => ({
       key: n.id, cells: [<b>{n.name}</b>, <code>{n.cidr}</code>, <Badge tone={n.enabled ? 'green' : 'gray'}>{n.enabled ? 'Đang bật' : 'Đã tắt'}</Badge>,
         dd(n.updatedAt), <div className="inline-actions">
           {editButton('Sửa mạng ' + n.name, () => change(n))}
           {deleteButton('Xóa mạng ' + n.name, () => remove(n))}
         </div>],
     }))} /></EditSection>
-    <EditSection title="Lịch sử thay đổi mạng"><Table headers={['Thời gian', 'Người thao tác', 'Thay đổi']} rows={(data.networkHistory ?? data.audits.filter(a => a.action.startsWith('network'))).map(a => ({
+    <EditSection title="Lịch sử thay đổi mạng"><Table mobileCards headers={['Thời gian', 'Người thao tác', 'Thay đổi']} rows={(data.networkHistory ?? data.audits.filter(a => a.action.startsWith('network'))).map(a => ({
       key: a.id, cells: [dd(a.at) + ' ' + hm(a.at), personName(data.staff, a.actor), a.detail || 'Cập nhật cấu hình'],
     }))} /></EditSection>
   </>;
+}
+function AssignmentPreview({ client, userId, date, range, assignments, template, slot }: {
+  client: Client; userId: string; date: string; range: Props['range']; assignments: Assignment[]; template?: Shift; slot: number;
+}) {
+  const [remote, setRemote] = useState<{ date: string; rows: Assignment[] | null }>();
+  const local = date >= range.from && date <= range.to;
+  useEffect(() => {
+    if (!userId || !date || local) return;
+    let live = true;
+    void client.call<AdminSnapshot>('/admin/snapshot?' + queryDays({ from: date, to: date })).then(data => {
+      if (live) setRemote({ date, rows: data.assignments });
+    }).catch(() => { if (live) setRemote({ date, rows: null }); });
+    return () => { live = false; };
+  }, [client, date, local, userId]);
+  if (!userId || !date) return null;
+  const rows = local ? assignments : remote?.date === date ? remote.rows : undefined;
+  const forDay = rows?.filter(row => row.date === date && row.userId === userId);
+  return <div className="assignment-preview" aria-live="polite">
+    <strong>Lịch trong ngày</strong>
+    {rows === undefined ? <p>Đang tải lịch…</p> : rows === null ? <p>Chưa tải được lịch ngày này.</p>
+      : <ul>{assignmentSlots.map(position => {
+        const existing = forDay?.find(row => (row.slot ?? 1) === position);
+        return <li key={position}><span>Ca {position}{position === slot ? ' (đang chọn)' : ''}</span>
+          <strong>{existing ? existing.name + ' · ' + hm(existing.startsAt) + '–' + hm(existing.endsAt) : 'Còn trống'}</strong></li>;
+      })}</ul>}
+    {template && <p>Mẫu đã chọn: {template.start}–{template.end}{template.end < template.start ? ' hôm sau' : ''}.</p>}
+  </div>;
 }
 function Shifts({ client, data, open, session, range, setRange }: Props) {
   const today = workDate(session.now);
@@ -168,7 +195,10 @@ function Shifts({ client, data, open, session, range, setRange }: Props) {
       { name: 'date', label: 'Ngày bắt đầu ca', type: 'date', value: date },
       { name: 'slot', label: 'Thứ tự ca', value: 1, options: assignmentSlots.map(slot => ({ value: String(slot), label: 'Ca ' + slot })) },
     ]),
-      { name: 'shiftId', label: 'Mẫu ca', options: data.shifts.map(s => ({ label: s.name, value: s.id })), value: a?.shiftId }],
+      { name: 'shiftId', label: 'Mẫu ca', options: data.shifts.map(s => ({ label: s.name + ' (' + s.start + '–' + s.end + ')', value: s.id })), value: a?.shiftId }],
+    preview: form => <AssignmentPreview client={client} userId={a?.userId ?? employeeId(form)} date={a?.date ?? asText(form, 'date')}
+      range={range} assignments={data.assignments} template={data.shifts.find(shift => shift.id === asText(form, 'shiftId'))}
+      slot={a?.slot ?? Number(asText(form, 'slot'))} />,
     run: async form => {
       const date = a?.date ?? asText(form, 'date');
       const userId = a?.userId ?? employeeId(form);
@@ -188,7 +218,7 @@ function Shifts({ client, data, open, session, range, setRange }: Props) {
   return <>
     <PageTitle title="Ca làm việc" subtitle="Thiết lập mẫu ca và phân lịch cho nhân viên."><button className="button primary" onClick={() => assign()}><CalendarDays size={17} /> Phân ca</button></PageTitle>
     <EditSection title="Mẫu ca làm việc" action={<button className="button" onClick={() => change()}><Plus size={17} /> Tạo mẫu ca</button>}>
-      <Table headers={['Tên ca', 'Bắt đầu', 'Kết thúc', 'Dung sai', 'Thao tác']} rows={data.shifts.map(s => ({
+      <Table mobileCards headers={['Tên ca', 'Bắt đầu', 'Kết thúc', 'Dung sai', 'Thao tác']} rows={data.shifts.map(s => ({
         key: s.id, cells: [<b>{s.name}</b>, s.start, s.end + (s.end < s.start ? ' · hôm sau' : ''), s.graceMinutes + ' phút',
           <div className="inline-actions">
             {editButton('Sửa ' + s.name, () => change(s))}
@@ -197,7 +227,7 @@ function Shifts({ client, data, open, session, range, setRange }: Props) {
       }))} />
     </EditSection>
     <EditSection title="Lịch đã phân" action={<input type="date" aria-label="Ngày làm việc" value={date} onChange={event => selectDate(event.target.value)} />}>
-      <Table headers={['Nhân viên', 'Ca làm việc', 'Bắt đầu', 'Kết thúc', 'Thao tác']} rows={data.assignments.filter(a => a.date === date).map(a => ({
+      <Table mobileCards headers={['Nhân viên', 'Ca làm việc', 'Bắt đầu', 'Kết thúc', 'Thao tác']} rows={data.assignments.filter(a => a.date === date).map(a => ({
         key: a.id, cells: [personName(data.staff, a.userId), shiftLabel(a), hm(a.startsAt), hm(a.endsAt),
           <div className="inline-actions">{editButton('Sửa ca', () => assign(a))}
             <button className="icon-button" aria-label="Gỡ ca" title="Gỡ ca" onClick={() => remove(a)}><X size={16} /></button></div>],
@@ -216,11 +246,13 @@ export const adjustmentInput = (data: FormData) => ({
   assignmentId: asText(data, 'assignmentId'), checkIn: localTime(asText(data, 'checkIn')),
   checkOut: asText(data, 'checkOut') ? localTime(asText(data, 'checkOut')) : null, reason: asText(data, 'reason'),
 });
-function AttendancePage({ page, data, session, range, setRange, open, client, notify }: Props) {
+const attendancePageSize = 20;
+function AttendancePage({ page, data, session, range, setRange, open, client, notify, loading }: Props) {
   const [person, setPerson] = useState('');
   const [status, setStatus] = useState('');
   const [day, setDay] = useState(page === 'attendance' ? workDate(session.now) : '');
   const [month, setMonth] = useState('');
+  const [pageNumber, setPageNumber] = useState(1);
   const worksheet = page === 'timesheet';
   const index = new Map(data.attendance.map(r => [r.assignmentId, r]));
   const rows = data.assignments.map(shift => {
@@ -232,6 +264,11 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
     .sort((a, b) => b.shift.date.localeCompare(a.shift.date)
       || personName(data.staff, a.shift.userId).localeCompare(personName(data.staff, b.shift.userId), 'vi')
       || a.shift.startsAt.localeCompare(b.shift.startsAt));
+  const pages = Math.max(1, Math.ceil(rows.length / attendancePageSize));
+  const currentPage = Math.min(pageNumber, pages);
+  const startAt = (currentPage - 1) * attendancePageSize;
+  const shown = rows.slice(startAt, startAt + attendancePageSize);
+  const scopeLabel = day ? dd(day) : month ? 'tháng ' + month.slice(5) + '/' + month.slice(0, 4) : dd(range.from) + ' – ' + dd(range.to);
   const adjust = (shift?: Assignment, row?: Attendance) => {
     const shifts = shift ? [shift] : rows.map(r => r.shift);
     open({
@@ -249,56 +286,76 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
   };
   function filterDay(value: string) {
     setDay(value);
-    if (value && (value < range.from || value > range.to)) setRange({ from: value, to: value });
+    setMonth('');
+    setPageNumber(1);
+    setRange(value ? { from: value, to: value } : { from: dayOffset(workDate(session.now), -30), to: workDate(session.now) });
   }
   function filterMonth(value: string) {
     setMonth(value); setDay('');
+    setPageNumber(1);
     if (value) {
       const [y, m] = value.split('-').map(Number);
       const next = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
       setRange({ from: value + '-01', to: dayOffset(next, -1) });
-    }
+    } else setRange({ from: dayOffset(workDate(session.now), -30), to: workDate(session.now) });
   }
   function exportExcel() {
     try {
       saveWorkbook(timesheetRows(rows.map(({ shift, code }) => ({ shift, status: statusLabel[code][1] })),
         data.attendance, uid => personName(data.staff, uid)));
-      notify('Đã xuất bảng công.');
+      notify('Đã xuất ' + rows.length + ' ca trong phạm vi đã lọc.');
     } catch (error) { notify(errorText(error), true); }
   }
   return <>
     <PageTitle title={worksheet ? 'Bảng công' : 'Chấm công'} subtitle={worksheet ? 'Đối chiếu giờ làm và xuất dữ liệu theo bộ lọc.' : 'Theo dõi các lượt vào ca, ra ca và ca thiếu chấm công.'}>
-      {worksheet && <button className="button" disabled={!rows.length} onClick={exportExcel}><Download size={17} /> Xuất Excel</button>}
-      {worksheet && <button className="button primary" disabled={!rows.length} onClick={() => adjust()}><Pencil size={16} /> Điều chỉnh</button>}
+      {worksheet && <button className="button" disabled={!rows.length || loading} onClick={exportExcel}><Download size={17} /> Xuất Excel</button>}
+      {worksheet && <button className="button primary" disabled={!rows.length || loading} onClick={() => adjust()}><Pencil size={16} /> Điều chỉnh</button>}
     </PageTitle>
-    <section className="card"><div className="filters"><ListFilter size={18} aria-hidden="true" />
-      <select aria-label="Lọc theo nhân viên" value={person} onChange={e => setPerson(e.target.value)}><option value="">Tất cả nhân viên</option>
-        {data.staff.map(u => <option value={u.id} key={u.id}>{u.name}</option>)}</select>
+    <section className="card admin-records"><div className="filters">
       <label>Ngày <input type="date" value={day} onChange={e => filterDay(e.target.value)} /></label>
       <label>Tháng <input type="month" value={month} onChange={e => filterMonth(e.target.value)} /></label>
-      <select aria-label="Lọc theo trạng thái" value={status} onChange={e => setStatus(e.target.value)}><option value="">Mọi trạng thái</option>
+      <select aria-label="Lọc theo nhân viên" value={person} onChange={e => { setPerson(e.target.value); setPageNumber(1); }}><option value="">Tất cả nhân viên</option>
+        {data.staff.map(u => <option value={u.id} key={u.id}>{u.name}</option>)}</select>
+      <select aria-label="Lọc theo trạng thái" value={status} onChange={e => { setStatus(e.target.value); setPageNumber(1); }}><option value="">Mọi trạng thái</option>
         {Object.entries(statusLabel).map(([value, [, label]]) => <option value={value} key={value}>{label}</option>)}</select>
       {day || month || person || status ? <button className="button button-sm" onClick={() => {
         setDay(''); setMonth(''); setPerson(''); setStatus('');
+        setPageNumber(1);
         setRange({ from: dayOffset(workDate(session.now), -30), to: workDate(session.now) });
       }}>Xóa bộ lọc</button> : null}
     </div>
-    <Table headers={['Nhân viên', 'Ngày', 'Ca làm', 'Giờ vào', 'Giờ ra', 'Số giờ', 'Trạng thái', ...(worksheet ? ['Thao tác'] : [])]}
-      rows={rows.map(({ shift, row, code }, i) => ({
+    <div className="admin-result-summary" aria-live="polite"><strong>{loading ? 'Đang tải bảng công…' : rows.length + ' ca'}</strong>
+      <span>{scopeLabel}{worksheet && !loading && rows.length > 0 ? ' · Excel gồm tất cả ca trong bộ lọc' : ''}</span></div>
+    <Table mobileCards headers={['Nhân viên', 'Ngày', 'Ca làm', 'Giờ vào', 'Giờ ra', 'Số giờ', 'Trạng thái', ...(worksheet ? ['Thao tác'] : [])]}
+      rows={shown.map(({ shift, row, code }, i) => ({
         key: shift.id, cells: [<Person user={data.staff.find(u => u.id === shift.userId)} fallback={shift.userId} index={i} />,
           dd(shift.date), shiftLabel(shift), hm(row?.checkIn), hm(row?.checkOut),
           row?.checkOut ? <div className="stack-cell"><b>{duration(row.workedMinutes)}</b>{row.earlyMinutes > 0 && <small>Về sớm {row.earlyMinutes}p</small>}{row.overtimeMinutes > 0 && <small>Tăng ca {row.overtimeMinutes}p</small>}</div> : '—',
-          <Status code={code} />, ...(worksheet ? [editButton('Điều chỉnh ca của ' + personName(data.staff, shift.userId), () => adjust(shift, row))] : [])],
+          <Status code={code} />, ...(worksheet ? [<button className="button button-sm" disabled={loading} onClick={() => adjust(shift, row)}><Pencil size={14} /> Điều chỉnh</button>] : [])],
       }))} empty="Không có ca phù hợp với bộ lọc." />
+    {pages > 1 && <div className="admin-pagination" aria-label="Phân trang bảng công">
+      <span>{startAt + 1}–{startAt + shown.length} / {rows.length} ca</span>
+      <div className="inline-actions">
+        <button className="icon-button" aria-label="Trang trước" disabled={currentPage === 1} onClick={() => setPageNumber(currentPage - 1)}><ChevronLeft size={19} /></button>
+        <span>Trang {currentPage}/{pages}</span>
+        <button className="icon-button" aria-label="Trang sau" disabled={currentPage === pages} onClick={() => setPageNumber(currentPage + 1)}><ChevronRight size={19} /></button>
+      </div></div>}
     </section>
   </>;
 }
 function Approvals({ client, data, open }: Props) {
   const assignments = new Map(data.assignments.map(shift => [shift.id, shift]));
+  const [scope, setScope] = useState<'pending' | 'all'>('pending');
+  const deviceRequests = [...data.deviceRequests].filter(row => scope === 'all' || row.status === 'pending')
+    .sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending') || b.createdAt.localeCompare(a.createdAt));
+  const attendanceRequests = [...data.attendanceRequests].filter(row => scope === 'all' || row.status === 'pending')
+    .sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending') || b.createdAt.localeCompare(a.createdAt));
+  const pending = [...data.deviceRequests, ...data.attendanceRequests].filter(row => row.status === 'pending').length;
   const decision = (type: 'device' | 'attendance', row: DeviceRequest | AttendanceRequest, approve: boolean) => open({
     title: (approve ? 'Duyệt ' : 'Từ chối ') + (type === 'device' ? 'thiết bị' : 'điều chỉnh'),
     note: row.reason + (type === 'device' && approve ? ' Việc duyệt sẽ thu hồi thiết bị đang hoạt động của nhân viên.' : ''),
     fields: [reasonField], submit: approve ? 'Phê duyệt' : 'Từ chối', danger: !approve,
+    success: approve ? 'Đã duyệt yêu cầu.' : 'Đã từ chối yêu cầu.',
     run: async form => { await client.call('/admin/' + type + '-requests/' + row.id, 'POST', { approve, reason: asText(form, 'reason') }); },
   });
   const badge = (value: string) => <Badge tone={value === 'pending' ? 'amber' : value === 'approved' ? 'green' : 'rose'}>
@@ -306,16 +363,23 @@ function Approvals({ client, data, open }: Props) {
   const controls = (type: 'device' | 'attendance', row: DeviceRequest | AttendanceRequest) => row.status !== 'pending' ? row.decisionReason || '—' :
     <div className="inline-actions">{actionButton('Từ chối', () => decision(type, row, false))}{actionButton('Duyệt', () => decision(type, row, true))}</div>;
   return <>
-    <PageTitle title="Yêu cầu phê duyệt" subtitle="Xem xét yêu cầu đăng ký thiết bị và điều chỉnh giờ làm." />
-    <EditSection title="Yêu cầu thiết bị"><Table headers={['Nhân viên', 'Thiết bị', 'Lý do', 'Ngày gửi', 'Trạng thái', 'Quyết định']}
-      rows={data.deviceRequests.map(row => {
+    <PageTitle title="Yêu cầu phê duyệt" subtitle="Xem xét thiết bị và điều chỉnh giờ làm.">
+      <div className="segmented" aria-label="Bộ lọc yêu cầu">
+        <button aria-pressed={scope === 'pending'} onClick={() => setScope('pending')}>Chờ xử lý ({pending})</button>
+        <button aria-pressed={scope === 'all'} onClick={() => setScope('all')}>Tất cả</button>
+      </div>
+    </PageTitle>
+    <EditSection title="Yêu cầu thiết bị"><Table mobileCards empty="Không có yêu cầu thiết bị trong mục này."
+      headers={['Nhân viên', 'Thiết bị', 'Lý do', 'Ngày gửi', 'Trạng thái', 'Quyết định']}
+      rows={deviceRequests.map(row => {
         const device = data.devices.find(d => d.id === row.deviceId);
         return { key: row.id, cells: [personName(data.staff, row.userId), <div className="stack-cell"><b>{device?.label ?? 'Thiết bị'}</b>
           {device?.collision && <small className="attention">Tín hiệu trùng · xác minh với nhân viên</small>}{device?.credentialType === 'multiDevice' && <small>Passkey có thể đồng bộ</small>}</div>,
           row.reason, dd(row.createdAt), badge(row.status), controls('device', row)] };
       })} /></EditSection>
-    <EditSection title="Yêu cầu điều chỉnh bảng công"><Table headers={['Nhân viên', 'Ngày / Ca', 'Giờ vào / ra', 'Lý do', 'Trạng thái', 'Quyết định']}
-      rows={data.attendanceRequests.map(row => {
+    <EditSection title="Yêu cầu điều chỉnh bảng công"><Table mobileCards empty="Không có yêu cầu điều chỉnh trong mục này."
+      headers={['Nhân viên', 'Ngày / Ca', 'Giờ vào / ra', 'Lý do', 'Trạng thái', 'Quyết định']}
+      rows={attendanceRequests.map(row => {
         const shift = assignments.get(row.id);
         return { key: row.id, cells: [personName(data.staff, row.userId),
           <div className="stack-cell"><b>{dd(row.date)}</b><small>{shift ? shiftLabel(shift) : row.id}</small></div>,
@@ -341,9 +405,11 @@ function Audit({ client, data, session, notify }: Props) {
     <EditSection title={day ? 'Sự kiện ngày ' + dd(day) : 'Sự kiện gần đây'} action={<div className="inline-actions audit-filters"><input type="date" aria-label="Ngày nhật ký" value={day}
       onChange={e => { setHistory(undefined); setDay(e.target.value); }} /><select aria-label="Nhóm sự kiện" value={scope} onChange={e => setScope(e.target.value)}>
       <option value="">Tất cả sự kiện</option><option value="device">Thiết bị</option><option value="attendance">Chấm công</option><option value="network">Mạng</option><option value="employee">Nhân viên</option><option value="security">Từ chối truy cập</option>
-    </select></div>}><Table headers={['Thời gian', 'Người thao tác', 'Sự kiện', 'Đối tượng', 'Chi tiết']}
+      <option value="notification">Thông báo</option><option value="shift">Ca làm việc</option>
+    </select></div>}><Table mobileCards headers={['Thời gian', 'Người thao tác', 'Sự kiện', 'Chi tiết']}
       rows={rows.map(row => ({ key: row.id, cells: [dd(row.at) + ' ' + hm(row.at), row.actor === session.user.id ? session.user.name : personName(data.staff, row.actor),
-        auditLabel[row.action] ?? row.action, <code className="wrap-code">{row.target}</code>, row.detail || '—'] }))} /></EditSection>
+        auditLabel[row.action] ?? row.action, <div className="audit-detail">{row.detail && <p>{row.detail}</p>}
+          <details><summary>Mã bản ghi</summary><code className="wrap-code">{row.target}</code></details></div>] }))} /></EditSection>
   </>;
 }
 function SettingsPage({ data, open, client }: Props) {

@@ -1,15 +1,16 @@
-import { StrictMode, useCallback, useEffect, useState, type FormEvent } from 'react';
+import { StrictMode, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ArrowLeftRight, ArrowRight, Bell, CalendarClock, CheckCheck, ChevronDown, ClipboardCheck, ClipboardList, Clock3, History, House,
   LayoutDashboard, LogOut, Menu, Moon, RefreshCw, Settings, ShieldCheck, Smartphone, Sun, UserRound, UsersRound, Wifi, X, type LucideIcon,
 } from 'lucide-react';
-import { motion, MotionConfig } from 'motion/react';
+import { MotionConfig } from 'motion/react';
 import '@fontsource/be-vietnam-pro/400.css';
 import '@fontsource/be-vietnam-pro/500.css';
 import '@fontsource/be-vietnam-pro/600.css';
 import '@fontsource/be-vietnam-pro/700.css';
 import './style.css';
+import './employee.css';
 import { errorText, loadClient, type Client, UIError } from './client';
 import { AdminPage, adminTitle } from './admin';
 import { EmployeePage, employeeTitle } from './employee';
@@ -27,7 +28,7 @@ const demoMode = import.meta.env.MODE === 'demo';
 const storedTheme = () => { try { return localStorage.getItem('ws:theme') || 'system'; } catch { return 'system'; } };
 
 function Login({ client, notice }: { client: Client; notice?: string }) {
-  const [mode, setMode] = useState<'signin' | 'reset'>('signin');
+  const [mode, setMode] = useState<'signin' | 'recovery' | 'email' | 'phone'>('signin');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -36,7 +37,7 @@ function Login({ client, notice }: { client: Client; notice?: string }) {
     const data = new FormData(e.currentTarget);
     const identifier = String(data.get('identifier') ?? '').trim();
     try {
-      if (mode === 'reset') {
+      if (mode === 'email') {
         await client.reset(identifier);
         setMessage('Nếu tài khoản tồn tại, bạn sẽ nhận được email đặt lại mật khẩu.');
       } else await client.signIn(identifier, String(data.get('password') ?? ''));
@@ -45,14 +46,15 @@ function Login({ client, notice }: { client: Client; notice?: string }) {
   }
   if (client.demo) return <main className="center"><Brand /><Notice>Bản demo sử dụng dữ liệu minh họa.</Notice>
     <button className="button primary" onClick={() => client.switchRole?.('admin')}>Mở bản demo <ArrowRight size={17} /></button></main>;
+  const go = (next: typeof mode) => { setMode(next); setError(''); setMessage(''); };
   return <main className="login-layout">
-    <div className="login-visual"><Brand /><div><span><ShieldCheck size={42} /></span><h1>Chấm công nội bộ</h1><p>Quản lý ca làm, giờ công và thiết bị của đội ngũ.</p></div></div>
+    <div className="login-visual" aria-hidden="true"><div><span><ShieldCheck size={42} /></span><p className="login-visual-title">Ca làm của bạn, giờ công rõ ràng.</p></div></div>
     <div className="login-main"><div className="login-form card">
-      <Brand /><h2>{mode === 'signin' ? 'Đăng nhập WorkSync' : 'Đặt lại mật khẩu'}</h2>
-      <p>{mode === 'signin' ? 'Sử dụng tài khoản do quản trị viên cấp.' : 'Tài khoản số điện thoại cần liên hệ quản trị viên để đặt lại mật khẩu.'}</p>
+      <Brand /><h1>{mode === 'signin' ? 'Đăng nhập WorkSync' : 'Đặt lại mật khẩu'}</h1>
       {notice && <Notice>{notice}</Notice>}
+      {(mode === 'signin' || mode === 'email') && <>
       {!client.configured && <Notice>Ứng dụng chưa được kết nối với Firebase và API WorkSync.</Notice>}
-      <form onSubmit={submit}>
+      <form key={mode} onSubmit={submit}>
         <label className="field">{mode === 'signin' ? 'Số điện thoại hoặc email' : 'Email công việc'}
           <input name="identifier" type={mode === 'signin' ? 'text' : 'email'} autoComplete="username" autoCapitalize="none" spellCheck={false}
             required placeholder={mode === 'signin' ? '0912345678 hoặc ten@congty.vn' : 'ten@congty.vn'} /></label>
@@ -60,9 +62,14 @@ function Login({ client, notice }: { client: Client; notice?: string }) {
         {error && <p className="form-error" role="alert">{error}</p>}
         {message && <p className="form-message" role="status">{message}</p>}
         <button className="button primary" disabled={busy || !client.configured}>{busy ? 'Đang xử lý…' : mode === 'signin' ? 'Đăng nhập' : 'Gửi liên kết'} <ArrowRight size={17} /></button>
-      </form>
-      <button className="link-button" onClick={() => { setMode(mode === 'signin' ? 'reset' : 'signin'); setError(''); setMessage(''); }}>
-        {mode === 'signin' ? 'Quên mật khẩu?' : 'Quay về đăng nhập'}</button>
+      </form></>}
+      {mode === 'recovery' && <><p>Bạn đăng nhập bằng tài khoản nào?</p><div className="recovery-options">
+        <button className="button" onClick={() => go('phone')}>Tài khoản số điện thoại</button>
+        <button className="button" onClick={() => go('email')}>Tài khoản email</button>
+      </div></>}
+      {mode === 'phone' && <Notice>Liên hệ quản trị viên nơi làm việc và cung cấp số điện thoại đã đăng ký để được hỗ trợ đặt lại mật khẩu.</Notice>}
+      {mode === 'signin' ? <button className="link-button" onClick={() => go('recovery')}>Quên mật khẩu?</button>
+        : <button className="link-button" onClick={() => go('signin')}>Quay về đăng nhập</button>}
     </div></div>
   </main>;
 }
@@ -82,11 +89,30 @@ function App() {
   const [modal, setModal] = useState<ModalContent>();
   const [toast, setToast] = useState<{ message: string; error: boolean }>();
   const [drawer, setDrawer] = useState(false);
+  const drawerDialog = useRef<HTMLDialogElement>(null);
+  const drawerTrigger = useRef<HTMLButtonElement>(null);
   const [account, setAccount] = useState(false);
   const [loading, setLoading] = useState(false);
   const refresh = useCallback(() => setVersion(v => v + 1), []);
   const closeToast = useCallback(() => setToast(undefined), []);
   const notify = useCallback((message: string, error = false) => setToast({ message, error }), []);
+  useEffect(() => {
+    const dialog = drawerDialog.current;
+    if (!dialog) return;
+    if (drawer && !dialog.open) {
+      dialog.showModal();
+      (dialog.querySelector<HTMLElement>('[aria-current="page"]') ?? dialog.querySelector<HTMLElement>('.drawer-close'))?.focus();
+    } else if (!drawer && dialog.open) {
+      dialog.close();
+      drawerTrigger.current?.focus();
+    }
+  }, [drawer]);
+  useEffect(() => {
+    const desktop = window.matchMedia('(min-width: 881px)');
+    const close = () => { if (desktop.matches) setDrawer(false); };
+    desktop.addEventListener('change', close);
+    return () => desktop.removeEventListener('change', close);
+  }, []);
   useEffect(() => {
     let alive = true;
     void loadClient().then(value => { if (alive) setClient(value); }).catch(() => { if (alive) setBootError('Không thể khởi tạo WorkSync.'); });
@@ -160,7 +186,7 @@ function App() {
   const employeePage = restricted ? 'myDevice' : Object.hasOwn(employeeTitle, page) ? page : 'home';
   const active = admin ? adminPage : employeePage;
   const label = admin ? adminTitle[active] ?? 'Hồ sơ' : employeeTitle[active];
-  const pending = data?.deviceRequests.filter(x => x.status === 'pending').length ?? 0;
+  const pending = data ? [...data.deviceRequests, ...data.attendanceRequests].filter(x => x.status === 'pending').length : 0;
   const adminGroups = adminNav;
   const links = restricted ? employeeNav.filter(([key]) => key === 'myDevice') : employeeNav;
   const demoSwitch = () => { client.switchRole?.(admin ? 'employee' : 'admin'); navigate(admin ? 'home' : 'overview'); };
@@ -169,23 +195,28 @@ function App() {
     {demoMode && <button onClick={demoSwitch}><ArrowLeftRight size={17} /> {admin ? 'Góc nhìn nhân viên' : 'Góc nhìn quản trị'}</button>}
     <button onClick={() => void client.signOut().catch(e => notify(errorText(e), true))}><LogOut size={17} /> Đăng xuất</button>
   </div>;
+  const adminNavigation = (mobile = false) => <>
+    <div className="sidebar-brand"><button onClick={() => navigate('overview')} aria-label="WorkSync, tổng quan"><Brand /></button>
+      {mobile && <button className="icon-button drawer-close" onClick={() => setDrawer(false)} aria-label="Đóng menu"><X size={21} /></button>}</div>
+    <div className="workspace"><span className="workspace-icon"><CheckCheck size={17} /></span><span><b>{session.workplaceName}</b></span></div>
+    <nav className="sidebar-nav" aria-label="Điều hướng quản trị">{adminGroups.map(group => <div key={group.title}>{group.title && <div className="nav-group">{group.title}</div>}
+      {group.links.map(([key, Icon]) => <button key={key} onClick={() => navigate(key)} aria-current={active === key ? 'page' : undefined}>
+        <Icon size={18} strokeWidth={1.9} /><span>{adminTitle[key]}</span>{key === 'approvals' && pending > 0 && <span className="nav-count">{pending}</span>}
+      </button>)}</div>)}</nav>
+  </>;
   return <MotionConfig reducedMotion="user">
     <div className={'app ' + (admin ? 'app-admin' : 'app-employee')}>
-      {admin && <><button className={'sidebar-backdrop ' + (drawer ? 'visible' : '')} onClick={() => setDrawer(false)} aria-label="Đóng điều hướng" tabIndex={drawer ? 0 : -1} />
-        <aside className={'sidebar ' + (drawer ? 'sidebar-open' : '')} aria-label="Điều hướng quản trị">
-        <div className="sidebar-brand"><button onClick={() => navigate('overview')} aria-label="WorkSync, tổng quan"><Brand /></button>
-          <button className="icon-button hide-desktop" onClick={() => setDrawer(false)} aria-label="Đóng menu"><X size={21} /></button></div>
-        <div className="workspace"><span className="workspace-icon"><CheckCheck size={17} /></span><span><b>{session.workplaceName}</b><small>Không gian làm việc</small></span></div>
-        <nav className="sidebar-nav">{adminGroups.map(group => <div key={group.title}>{group.title && <div className="nav-group">{group.title}</div>}
-          {group.links.map(([key, Icon]) => <button key={key} onClick={() => navigate(key)} aria-current={active === key ? 'page' : undefined}>
-            <Icon size={18} strokeWidth={1.9} /><span>{adminTitle[key]}</span>{key === 'approvals' && pending > 0 && <span className="nav-count">{pending}</span>}
-          </button>)}</div>)}</nav>
-        <div className="sidebar-foot"><span className="indicator" /> Hệ thống chấm công nội bộ</div>
-      </aside></>}
+      <a className="skip-main" href="#main" onClick={event => { event.preventDefault(); document.getElementById('main')?.focus(); }}>Đến nội dung chính</a>
+      {admin && <><aside className="sidebar">{adminNavigation()}</aside>
+        <dialog className="mobile-drawer" id="admin-menu" ref={drawerDialog} aria-label="Menu quản trị"
+          onCancel={event => { event.preventDefault(); setDrawer(false); }}
+          onClick={event => { if (event.target === event.currentTarget) setDrawer(false); }}>
+          <div className="drawer-panel">{adminNavigation(true)}</div>
+        </dialog></>}
       <div className="body-shell">
         <header className="topbar">
           <div className="crumb">
-            {admin ? <><button className="icon-button hide-desktop" aria-label="Mở menu" aria-expanded={drawer} onClick={() => setDrawer(v => !v)}><Menu size={23} /></button>
+            {admin ? <><button className="icon-button hide-desktop" ref={drawerTrigger} aria-label="Mở menu" aria-controls="admin-menu" aria-expanded={drawer} onClick={() => setDrawer(true)}><Menu size={23} /></button>
               <span className="crumb-root">Quản trị</span><span className="crumb-slash">/</span><b>{label}</b></> : <Brand />}
           </div>
           <div className="top-actions">
@@ -202,22 +233,22 @@ function App() {
             </div>
           </div>
         </header>
-        <main className={'content ' + (!admin || active === 'profile' ? 'personal-content' : '')} id="main">
+        <main className={'content ' + (!admin || active === 'profile' ? 'personal-content' : '') + (!admin && active === 'home' ? ' attendance-content' : '')} id="main" tabIndex={-1}>
           {!online && admin && <Notice>Mất Internet. Dữ liệu hiển thị là lần tải gần nhất.</Notice>}
           {error && <Notice>{error} <button className="link-button" onClick={refresh}>Thử lại</button></Notice>}
-          <motion.div key={active} className="page-stack" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.15 }}>
+          <div key={active} className="page-stack">
             {admin && active !== 'profile' ? data ? <AdminPage page={active} client={client} data={data} session={session}
-              navigate={navigate} open={setModal} notify={notify} range={range ?? rangeFor(session.now)} setRange={setRange} /> : !error && <Loading />
-              : <EmployeePage page={active} client={client} session={session} home={home} online={online} refresh={refresh}
+              navigate={navigate} open={setModal} notify={notify} range={range ?? rangeFor(session.now)} setRange={setRange} loading={loading} /> : !error && <Loading />
+              : <EmployeePage page={active} client={client} session={session} home={home} online={online} navigate={navigate} refresh={refresh}
                 open={setModal} notify={notify} theme={theme} setTheme={setTheme} />}
-          </motion.div>
+          </div>
         </main>
         {!admin && !restricted && <nav className="bottom-nav" aria-label="Điều hướng nhân viên">
           {links.map(([key, Icon]) => <button key={key} onClick={() => navigate(key)} aria-current={active === key ? 'page' : undefined}>
             <Icon size={21} /><span>{employeeTitle[key]}</span></button>)}</nav>}
       </div>
       {modal && <Modal key={modal.title} content={modal} close={() => setModal(undefined)}
-        done={() => { setModal(undefined); notify(modal.title === 'Đăng ký thiết bị' || modal.title === 'Yêu cầu đổi thiết bị' ? 'Đã gửi yêu cầu duyệt thiết bị.' : 'Đã lưu thay đổi.'); refresh(); }} />}
+        done={() => { setModal(undefined); notify(modal.success ?? (modal.prepare ? 'Đã gửi yêu cầu duyệt thiết bị.' : 'Đã lưu thay đổi.')); refresh(); }} />}
       {toast && <Toast message={toast.message} danger={toast.error} close={closeToast} />}
     </div>
   </MotionConfig>;

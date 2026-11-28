@@ -1,18 +1,19 @@
-import { useEffect, useState } from 'react';
-import { ArrowRight, CalendarDays, ChevronLeft, ChevronRight, Clock3, Fingerprint, LogIn, LogOut, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowRight, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Fingerprint, LogIn, LogOut, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
 import type { Assignment, Attendance, AttendanceRequest, EmployeeHome, Session } from '../../../packages/types';
 import { employeePasswordMin, passwordMax } from '../../../packages/shared/accounts';
-import { chooseAction, dayOffset, duration, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
+import { dayOffset, duration, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
 import { errorText, type Client, UIError } from './client';
 import { adjustmentFields, adjustmentInput } from './admin';
 import { CompletedWorkNotification, NotificationControls } from './notifications';
+import { attendanceView, employeeShiftStatus } from './attendance-view';
 import { Status, statusFor } from './overview';
-import { asText, Avatar, Badge, dd, hm, hms, Loading, longDate, type ModalContent, Notice, PageTitle, queryDays, shiftLabel, Table, ValidationMark } from './ui';
+import { asText, Avatar, Badge, dd, Empty, hm, Loading, longDate, type ModalContent, Notice, PageTitle, queryDays, shiftLabel } from './ui';
 
-export const employeeTitle: Record<string, string> = { home: 'Trang chủ', history: 'Lịch sử', myDevice: 'Thiết bị', profile: 'Hồ sơ' };
+export const employeeTitle: Record<string, string> = { home: 'Chấm công', history: 'Lịch sử', myDevice: 'Thiết bị', profile: 'Hồ sơ' };
 interface Props {
   page: string; client: Client; session: Session; home: EmployeeHome | null; online: boolean;
-  refresh(): void; open(content: ModalContent): void; notify(message: string, error?: boolean): void;
+  refresh(): void; navigate(page: string): void; open(content: ModalContent): void; notify(message: string, error?: boolean): void;
   theme: string; setTheme(theme: string): void;
 }
 function useServerClock(server: string) {
@@ -26,66 +27,123 @@ function useServerClock(server: string) {
   }, [server]);
   return time;
 }
-function Home({ client, session, home, online, notify, refresh }: Props) {
+function shiftHours(shift: Assignment) {
+  return hm(shift.startsAt) + ' – ' + hm(shift.endsAt) + (workDate(shift.startsAt) !== workDate(shift.endsAt) ? ' hôm sau' : '');
+}
+function Home({ client, session, home, online, navigate, refresh, open }: Props) {
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<(() => Promise<Attendance>)>();
+  const [recorded, setRecorded] = useState<{ row: Attendance; snapshot: EmployeeHome }>();
+  const [error, setError] = useState('');
+  const inProgress = useRef(false);
   const clock = useServerClock(session.now);
-  const now = new Date(clock).toISOString();
-  const state = home && chooseAction(home.assignments, home.records, now);
+  const local = recorded?.snapshot === home ? recorded?.row : undefined;
+  const now = new Date(Math.max(clock, local ? Date.parse(local.checkOut ?? local.checkIn) : 0)).toISOString();
+  const visibleHome = home && local ? { ...home, records: [...home.records.filter(row => row.id !== local.id), local] } : home;
+  const state = visibleHome && attendanceView(visibleHome, now);
   const action = state?.action;
-  const shift = state?.currentAssignment;
+  const shift = state?.current?.shift;
   useEffect(() => { setConfirmation(undefined); }, [action, shift?.id, online, session.now]);
-  if (!home) return <Loading />;
-  const row = home.records.find(r => r.assignmentId === shift?.id);
-  const minutes = row && action === 'out' ? Math.max(0, Math.floor((clock - workedFrom(row)) / MINUTE)) : row?.workedMinutes ?? 0;
+  if (!state) return <Loading />;
+  const { current, next, shifts, missing, receipt, completedMinutes, between } = state;
   const today = workDate(now);
-  const todayIds = new Set(home.assignments.filter(a => a.date === today).map(a => a.id));
-  const todayMinutes = home.records.reduce((total, record) => total + (todayIds.has(record.assignmentId) ? record.workedMinutes : 0), 0);
+  const blocked = !online || !session.networkAllowed;
+  const receiptMatches = Boolean(recorded && receipt?.at === (recorded.row.checkOut ?? recorded.row.checkIn));
   async function recordTime() {
-    if (!action) return;
+    if (!action || !home || blocked || inProgress.current) return;
+    inProgress.current = true;
     setBusy(true);
+    setError('');
     try {
       if (!confirmation && !client.demo) {
         const prepared = await client.preparePunch(action);
         setConfirmation(() => prepared);
-        setBusy(false);
         return;
       }
       const record = confirmation ? await confirmation() : await (await client.preparePunch(action))();
-      notify((action === 'in' ? 'Đã vào ca lúc ' : 'Đã ra ca lúc ') + hm(action === 'in' ? record.checkIn : record.checkOut) + '.');
-    } catch (error) { notify(errorText(error), true); }
-    setConfirmation(undefined);
-    setBusy(false);
-    refresh();
+      setRecorded({ row: record, snapshot: home });
+      setConfirmation(undefined);
+      refresh();
+    } catch (error) {
+      setError(errorText(error));
+      if (confirmation) {
+        setConfirmation(undefined);
+        refresh();
+      }
+    } finally {
+      inProgress.current = false;
+      setBusy(false);
+    }
   }
+  const headline = action ? shift?.name : next ? (between ? 'Nghỉ giữa hai ca' : 'Sắp tới ca của bạn')
+    : missing.length ? 'Ca cần kiểm tra' : shifts.length ? 'Đã xong các ca hôm nay' : 'Hôm nay bạn không có ca';
+  const detail = action && shift ? shiftHours(shift) : next
+    ? next.shift.name + ' bắt đầu lúc ' + hm(next.shift.startsAt) + '. Bạn có thể chấm vào từ ' + hm(next.opens) + '.'
+    : missing.length ? 'Kiểm tra lượt chấm còn thiếu trong lịch hôm nay.' : undefined;
   return <>
-    <PageTitle title={'Xin chào, ' + session.user.name.split(' ').at(-1) + '!'} subtitle={longDate(now)} />
-    <section className="employee-clock">
-      <span className="clock-icon"><Clock3 size={25} /></span><time>{hms(clock)}</time><span>Giờ Việt Nam</span>
-      <div className="clock-shift"><CalendarDays size={18} />{shift ? shift.name + ' · ' + hm(shift.startsAt) + ' – ' + hm(shift.endsAt)
-        + (workDate(shift.startsAt) !== workDate(shift.endsAt) ? ' hôm sau' : '') : 'Hôm nay chưa có ca được phân'}</div>
-    </section>
-    {!online && <Notice>Mất Internet. WorkSync chưa thể xác thực chấm công.</Notice>}
-    <section className="card employee-card"><div className="card-head"><div><h2>Điều kiện chấm công</h2><p>{session.workplaceName}</p></div></div>
-      <div className="checks">
-        <div><ShieldCheck size={19} /> Tài khoản <Badge tone="green" dot={false}><ValidationMark positive /> Đang hoạt động</Badge></div>
-        <div><Smartphone size={19} /> Thiết bị <Badge tone="green" dot={false}><ValidationMark positive /> Đã duyệt</Badge></div>
-        <div><Wifi size={19} /> Mạng làm việc <Badge tone={online && session.networkAllowed ? 'green' : 'amber'} dot={false}><ValidationMark positive={online && session.networkAllowed} />
-          {online && session.networkAllowed ? 'Đã xác minh' : 'Chưa xác minh'}</Badge></div>
+    <div className="attendance-heading">
+      <PageTitle title={'Xin chào, ' + session.user.name.trim().split(/\s+/).at(-1) + '!'} subtitle={longDate(now)} />
+      <span className="attendance-clock"><Clock3 size={16} aria-hidden="true" /><time dateTime={now} aria-label={hm(now) + ' giờ Việt Nam'}>{hm(now)}</time></span>
+    </div>
+    <div className="attendance-layout">
+      <div className="attendance-primary">
+        <section className={'attendance-ticket' + (blocked ? ' attendance-ticket-blocked' : '')} aria-labelledby="attendance-action-title">
+          <div className="ticket-top">
+            <span className="ticket-label">{action ? 'Ca hiện tại' : next ? 'Ca tiếp theo' : 'Chấm công'}</span>
+            {action && current && <Badge tone={action === 'out' ? 'green' : 'blue'}>{action === 'out' ? 'Đang trong ca' : 'Có thể chấm vào'}</Badge>}
+          </div>
+          <h2 id="attendance-action-title">{headline}</h2>
+          {detail && <p className="ticket-detail">{detail}</p>}
+          {action === 'out' && current?.row && <p className="ticket-entry">Vào lúc <b>{hm(current.row.checkIn)}</b>
+            {' · Đã làm ' + duration(Math.max(0, Math.floor((clock - workedFrom(current.row)) / MINUTE)))}</p>}
+          {action && <button className="button primary punch" disabled={blocked || busy} onClick={() => void recordTime()}>
+            {busy || confirmation ? <Fingerprint size={22} className={busy ? 'pulse' : undefined} /> : action === 'out' ? <LogOut size={20} /> : <LogIn size={20} />}
+            {busy ? 'Đang xác minh…' : confirmation ? 'Xác minh passkey' : action === 'out' ? 'Chấm công ra ca' : 'Chấm công vào ca'}
+          </button>}
+          {action && !blocked && !client.demo && <p className="ticket-helper">{confirmation ? 'Bấm xác minh để ghi giờ cho ca này.' : 'WorkSync sẽ yêu cầu xác minh bằng passkey.'}</p>}
+          {blocked && <div className="attendance-connection" role="status"><Wifi size={19} aria-hidden="true" /><div>
+            <p>{!online ? 'Mất Internet. WorkSync chưa thể xác thực chấm công.' : 'Thiết bị chưa kết nối mạng làm việc được phép.'}</p>
+            <button className="link-button" type="button" onClick={refresh} disabled={!online}>Kiểm tra lại kết nối</button>
+          </div></div>}
+          {error && <p className="form-error" role="alert">{error}</p>}
+        </section>
+        {receipt && <section className={'punch-receipt' + (receiptMatches ? ' punch-receipt-new' : '')} aria-label="Lượt chấm gần nhất" role="status" key={receipt.at}>
+          <span className="receipt-icon"><Check size={20} strokeWidth={2.7} /></span>
+          <div><strong>{receipt.row.checkOut ? 'Đã ra ca lúc ' : 'Đã vào ca lúc '}{hm(receipt.at)}</strong>
+            <p>{receipt.row.shiftName}{receipt.row.date !== today ? ' · Ngày công ' + dd(receipt.row.date) : ''}
+              {receiptMatches && receipt.row.checkOut ? ' · Xong ca rồi, nghỉ tay chút nha!' : ''}</p></div>
+        </section>}
       </div>
-      {!session.networkAllowed && <p className="card-note">Kết nối mạng đã được duyệt, sau đó nhấn nút làm mới ở phía trên.</p>}
-    </section>
-    <section className="card employee-card"><div className="card-head"><div><h2>Ca chấm công</h2><p>{shift ? shiftLabel(shift) : 'Chưa có ca làm'}</p></div>
-      {shift && <Status code={statusFor(shift, row, now, home.assignments)} />}</div>
-      <div className="employee-times"><div><span>Giờ vào</span><b>{hm(row?.checkIn)}</b></div><div><span>Giờ ra</span><b>{hm(row?.checkOut)}</b></div><div><span>Giờ đã làm trong ca</span><b>{duration(minutes)}</b></div></div>
-      {action ? <button className="button primary punch" disabled={!online || !session.networkAllowed || busy} onClick={() => void recordTime()}>
-        {busy ? <Fingerprint size={22} className="pulse" /> : action === 'out' ? <LogOut size={20} /> : <LogIn size={20} />}
-        {busy ? 'Đang xác minh…' : confirmation ? 'Xác minh passkey' : action === 'out' ? 'Chấm công ra ca' : 'Chấm công vào ca'}</button> :
-        <div className="card-note">{row?.checkOut ? 'Bạn đã hoàn tất ca.' : 'Chưa đến thời gian chấm công hoặc ca đã kết thúc.'}</div>}
-      {todayIds.size > 0 && <div className="card-note">Tổng giờ các ca đã hoàn tất hôm nay · <b>{duration(todayMinutes)}</b></div>}
+      <section className="card day-schedule">
+        <div className="card-head"><h2><CalendarDays size={18} aria-hidden="true" />Lịch làm hôm nay</h2>
+          <button className="link-button" onClick={() => navigate('history')}>Lịch sử chấm công</button></div>
+        {shifts.length ? <ul className="shift-track">{shifts.map(({ shift, row, status }) => (
+          <li key={shift.id} data-status={status}>
+            <span className="track-mark" aria-hidden="true">{status === 'closed' ? <Check size={13} /> : <span />}</span>
+            <div><strong>{shift.name}</strong><p>{shiftHours(shift)}{shift.date !== today ? ' · Ngày công ' + dd(shift.date) : ''}</p>
+              {row?.checkIn && <p className="track-stamps">Vào {hm(row.checkIn)}{row.checkOut && ' · Ra ' + hm(row.checkOut)}</p>}
+              {(status === 'missing-in' || status === 'missing-out') && <button className="link-button" onClick={() => openAdjustment(client, open, [shift], row)}>Gửi điều chỉnh</button>}
+            </div><span className="track-state">{shift.id === current?.shift.id && action === 'in' ? 'Có thể chấm vào' : employeeShiftStatus[status]}</span>
+          </li>
+        ))}</ul> : <Empty>Lịch hôm nay đang trống.</Empty>}
+        {shifts.length > 0 && <p className="schedule-total">Tổng giờ các ca đã chấm ra <strong>{duration(completedMinutes)}</strong></p>}
+      </section>
+    </div>
+    <section className="attendance-trust" aria-label="Trạng thái chấm công">
+      <span><ShieldCheck size={17} /> Thiết bị đã duyệt</span>
+      <span><Wifi size={17} /> {online && session.networkAllowed ? 'Mạng đã xác minh' : 'Mạng chưa xác minh'}</span>
+      <span>{session.workplaceName}</span>
     </section>
     <CompletedWorkNotification client={client} now={session.now} />
   </>;
+}
+function openAdjustment(client: Client, open: Props['open'], shifts: Assignment[], row?: Attendance) {
+  open({
+    title: 'Yêu cầu điều chỉnh bảng công', submit: 'Gửi yêu cầu', success: 'Đã gửi yêu cầu điều chỉnh.',
+    note: 'Quản trị viên sẽ xem lý do và giờ vào, ra ca bạn đề xuất.',
+    fields: adjustmentFields(shifts.map(shift => ({ value: shift.id, label: dd(shift.date) + ' · ' + shiftLabel(shift) })), row),
+    run: async form => { await client.call('/employee/adjustments', 'POST', adjustmentInput(form)); },
+  });
 }
 interface History { assignments: Assignment[]; records: Attendance[]; requests: AttendanceRequest[] }
 function moveMonth(month: string, delta: number) {
@@ -95,7 +153,7 @@ function moveMonth(month: string, delta: number) {
 function HistoryPage({ client, session, open, refresh }: Props) {
   const today = workDate(session.now);
   const [month, setMonth] = useState(today.slice(0, 7));
-  const [selected, setSelected] = useState('');
+  const [selected, setSelected] = useState(today);
   const [data, setData] = useState<History>();
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -127,22 +185,22 @@ function HistoryPage({ client, session, open, refresh }: Props) {
   }
   const shown = assignments.filter(shift => !selected || shift.date === selected)
     .sort((a, b) => b.date.localeCompare(a.date) || a.startsAt.localeCompare(b.startsAt));
-  const adjust = (shifts: Assignment[], row?: Attendance) => open({
-    title: 'Yêu cầu điều chỉnh bảng công', submit: 'Gửi yêu cầu',
-    note: 'Quản trị viên sẽ xem xét lý do và giờ vào, ra ca bạn đề xuất.',
-    fields: adjustmentFields(shifts.map(shift => ({ value: shift.id, label: dd(shift.date) + ' · ' + shiftLabel(shift) })), row),
-    run: async form => { await client.call('/employee/adjustments', 'POST', adjustmentInput(form)); },
-  });
-  function selectMonth(delta: number) { setMonth(moveMonth(month, delta)); setSelected(''); setError(''); setData(undefined); }
+  function selectMonth(delta: number) {
+    const next = moveMonth(month, delta);
+    setMonth(next);
+    setSelected(next === today.slice(0, 7) ? today : next + '-01');
+    setError('');
+    setData(undefined);
+  }
   return <>
-    <PageTitle title="Lịch sử chấm công" subtitle="Xem các ca làm và tổng số giờ theo tháng."><button className="button primary" disabled={!shown.length} onClick={() => adjust(shown)}>Yêu cầu điều chỉnh</button></PageTitle>
+    <PageTitle title="Lịch sử chấm công" subtitle="Chọn một ngày để xem từng ca và gửi điều chỉnh." />
     {error && <Notice>{error} <button className="link-button" onClick={() => setRetry(i => i + 1)}>Thử lại</button></Notice>}
     {!data && !error && <Loading />}
     {data && <>
-      <div className="history-stats">{[
-        ['Giờ đã làm', duration(rows.reduce((s, r) => s + r.workedMinutes, 0))], ['Ngày đi làm', String(dayRecords.size)],
-        ['Lần đi trễ', String(rows.filter(r => r.lateMinutes).length)], ['Lần về sớm', String(rows.filter(r => r.earlyMinutes).length)],
+      <div className="history-stats history-essentials" aria-label="Tổng kết tháng">{[
+        ['Giờ đã làm trong tháng', duration(rows.reduce((s, r) => s + r.workedMinutes, 0))], ['Ngày đi làm', String(dayRecords.size)],
       ].map(([label, value]) => <div key={label} className="card history-metric"><span>{label}</span><b>{value}</b></div>)}</div>
+      <div className="history-layout">
       <section className="card employee-card"><div className="card-head"><h2>Tháng {month.slice(5)}/{month.slice(0, 4)}</h2><div className="inline-actions">
         <button className="icon-button" aria-label="Tháng trước" onClick={() => selectMonth(-1)}><ChevronLeft size={20} /></button>
         <button className="icon-button" aria-label="Tháng sau" onClick={() => selectMonth(1)}><ChevronRight size={20} /></button>
@@ -152,31 +210,40 @@ function HistoryPage({ client, session, open, refresh }: Props) {
         {Array.from({ length: Number(to.slice(-2)) }, (_, i) => {
           const day = dayOffset(from, i);
           const records = dayRecords.get(day);
-          return <button key={day} aria-pressed={day === selected} aria-label={dd(day) + (records ? ', đã vào ' + records.length + ' ca' : '')}
-            className={day === today ? 'today' : ''} onClick={() => setSelected(selected === day ? '' : day)}>
-            {i + 1}<i className={records ? (records.some(row => row.lateMinutes) ? 'late-dot' : 'work-dot') : ''} /></button>;
+          return <button key={day} aria-pressed={day === selected} aria-current={day === today ? 'date' : undefined}
+            aria-label={dd(day) + (records ? ', đã vào ' + records.length + ' ca' : '')}
+            className={day === today ? 'today' : ''} onClick={() => setSelected(day)}>
+            {i + 1}<i className={records ? 'work-dot' : ''} /></button>;
         })}</div></section>
       <section className="card employee-card"><div className="card-head"><div><h2>{selected ? 'Ngày ' + dd(selected) : 'Ca làm trong tháng'}</h2>
-        {selected && <p>Tổng giờ đã làm · {duration((dayRecords.get(selected) ?? []).reduce((total, row) => total + row.workedMinutes, 0))}</p>}</div></div>
-        <Table headers={['Ngày / Ca', 'Giờ vào', 'Giờ ra', 'Trạng thái', 'Yêu cầu']} rows={shown.map(shift => {
+        {selected && <p>Tổng giờ đã làm · {duration((dayRecords.get(selected) ?? []).reduce((total, row) => total + row.workedMinutes, 0))}</p>}</div>
+        <button className="link-button" aria-pressed={!selected} onClick={() => setSelected(selected ? '' : today.startsWith(month) ? today : from)}>
+          {selected ? 'Xem cả tháng' : 'Về một ngày'}</button></div>
+        {shown.length ? <ul className="employee-history-list" aria-label="Các ca làm">{shown.map(shift => {
           const row = byId.get(shift.id);
-          return { key: shift.id, cells: [<div className="stack-cell"><b>{dd(shift.date)}</b><small>{shiftLabel(shift)}</small></div>,
-            hm(row?.checkIn), hm(row?.checkOut), <Status code={statusFor(shift, row, session.now)} />,
-            <button className="link-button" onClick={() => adjust([shift], row)}>Điều chỉnh</button>] };
-        })} /></section>
+          return <li key={shift.id}><article aria-label={shiftLabel(shift) + ' ngày ' + dd(shift.date)}>
+            <div className="history-shift-head"><div><h3>{shiftLabel(shift)}</h3><p>{!selected && dd(shift.date) + ' · '}{shiftHours(shift)}</p></div>
+              <Status code={statusFor(shift, row, session.now)} /></div>
+            <dl className="history-stamps"><div><dt>Giờ vào</dt><dd>{hm(row?.checkIn)}</dd></div><div><dt>Giờ ra</dt><dd>{hm(row?.checkOut)}</dd></div>
+              <div><dt>Giờ đã ghi</dt><dd>{row?.checkOut ? duration(row.workedMinutes) : '—'}</dd></div></dl>
+            <button className="link-button" onClick={() => openAdjustment(client, open, [shift], row)}>Điều chỉnh</button>
+          </article></li>;
+        })}</ul> : <Empty>{selected ? 'Ngày này không có ca được phân.' : 'Tháng này chưa có ca được phân.'}</Empty>}</section>
+      </div>
       {data.requests.length > 0 && <section className="card employee-card"><div className="card-head"><h2>Yêu cầu của bạn</h2></div>
-        <Table headers={['Ngày / Ca', 'Lý do', 'Kết quả']} rows={data.requests.map(row => {
+        <ul className="employee-history-list">{data.requests.map(row => {
           const shift = byAssignment.get(row.id);
-          return { key: row.id, cells: [
-            <div className="stack-cell"><b>{dd(row.date)}</b><small>{shift ? shiftLabel(shift) : row.id}</small></div>, row.reason,
-            <div className="stack-cell"><Badge tone={row.status === 'pending' ? 'amber' : row.status === 'approved' ? 'green' : 'rose'}>
-              {row.status === 'pending' ? 'Chờ duyệt' : row.status === 'approved' ? 'Đã duyệt' : 'Từ chối'}</Badge>{row.decisionReason && <small>{row.decisionReason}</small>}</div>,
-          ] };
-        })} /></section>}
+          return <li key={row.id}><article aria-label={(shift ? shiftLabel(shift) : 'Yêu cầu điều chỉnh') + ' ngày ' + dd(row.date)}>
+            <div className="history-shift-head"><div><h3>{shift ? shiftLabel(shift) : 'Yêu cầu điều chỉnh'}</h3><p>{dd(row.date)}</p></div>
+              <Badge tone={row.status === 'pending' ? 'amber' : row.status === 'approved' ? 'green' : 'rose'}>
+                {row.status === 'pending' ? 'Chờ duyệt' : row.status === 'approved' ? 'Đã duyệt' : 'Từ chối'}</Badge></div>
+            <p>{row.reason}</p>{row.decisionReason && <p className="history-note">Phản hồi: {row.decisionReason}</p>}
+          </article></li>;
+        })}</ul></section>}
     </>}
   </>;
 }
-function MyDevice({ session, client, open }: Props) {
+function MyDevice({ session, client, open, refresh }: Props) {
   const device = session.device;
   const pending = device?.state === 'pending';
   const enroll = () => open({
@@ -189,17 +256,27 @@ function MyDevice({ session, client, open }: Props) {
     prepare: form => client.prepareEnrollment(asText(form, 'label'), asText(form, 'reason')),
   });
   return <>
-    <PageTitle title="Thiết bị của tôi" subtitle="Quản lý trình duyệt được phép chấm công." />
-    <section className="card employee-card device-card">
-      <span className="metric-icon metric-indigo"><Smartphone size={25} /></span>
-      <h2>{device?.label ?? 'Trình duyệt hiện tại'}</h2>
-      <Badge tone={session.deviceAccess ? 'green' : pending ? 'amber' : 'gray'}>{session.deviceAccess ? 'Đã duyệt' : pending ? 'Chờ quản trị viên duyệt' : 'Chưa được duyệt'}</Badge>
-      {device?.createdAt && <p>Đăng ký ngày {dd(device.createdAt)}</p>}
-      {session.deviceIssue === 'fingerprint_changed' && <Notice>Tín hiệu trình duyệt đã thay đổi. Hãy đăng ký lại trên thiết bị của bạn.</Notice>}
-      {device?.credentialType === 'multiDevice' && <p>Passkey này có thể đồng bộ. Chấm công vẫn yêu cầu trình duyệt đã được duyệt.</p>}
-      <button className="button primary" onClick={enroll}>{session.deviceAccess ? 'Yêu cầu đổi thiết bị' : pending ? 'Gửi lại yêu cầu' : 'Đăng ký thiết bị'} <ArrowRight size={16} /></button>
+    <PageTitle title="Thiết bị của tôi" />
+    <section className="card device-overview">
+      <div className="device-heading"><span className="device-symbol"><Smartphone size={25} /></span><div>
+        <Badge tone={session.deviceAccess ? 'green' : pending ? 'amber' : 'gray'}>{session.deviceAccess ? 'Đã duyệt' : pending ? 'Chờ quản trị viên duyệt' : 'Chưa được duyệt'}</Badge>
+        <h2>{device?.label ?? 'Trình duyệt hiện tại'}</h2>
+      </div></div>
+      <p>{session.deviceAccess ? 'Bạn có thể chấm công trên trình duyệt này.' : pending
+        ? 'Yêu cầu đã gửi. Sau khi quản trị viên duyệt, hãy kiểm tra lại để mở chấm công.'
+        : 'Đăng ký trình duyệt này và xác minh passkey. Quản trị viên sẽ duyệt trước khi bạn chấm công.'}</p>
+      {!pending && session.deviceIssue === 'fingerprint_changed' && <Notice>Trình duyệt đã thay đổi. Hãy đăng ký lại trên thiết bị này.</Notice>}
+      <div className="notification-actions">
+        {pending && <button className="button primary" onClick={refresh}>Kiểm tra lại trạng thái</button>}
+        <button className={'button' + (pending || session.deviceAccess ? '' : ' primary')} onClick={enroll}>
+          {session.deviceAccess ? 'Yêu cầu đổi thiết bị' : pending ? 'Gửi lại yêu cầu' : 'Đăng ký thiết bị'} <ArrowRight size={16} /></button>
+      </div>
+      <details className="notification-guides"><summary>Thông tin passkey và quyền riêng tư</summary>
+        {device?.createdAt && <p>Đăng ký ngày {dd(device.createdAt)}</p>}
+        {device?.credentialType === 'multiDevice' && <p>Passkey có thể đồng bộ giữa các thiết bị. Bạn chấm công bằng trình duyệt đã được duyệt.</p>}
+        <p>WorkSync lưu mã liên kết trình duyệt và khóa công khai của passkey. Tín hiệu trình duyệt được băm và xóa sau 90 ngày không sử dụng. Thiết bị xử lý mã PIN hoặc sinh trắc học.</p>
+      </details>
     </section>
-    <Notice>WorkSync lưu mã liên kết trình duyệt và khóa công khai của passkey. Tín hiệu trình duyệt được băm và xóa sau 90 ngày không sử dụng. Thiết bị tự xử lý mở khóa passkey bằng mã PIN hoặc sinh trắc học.</Notice>
   </>;
 }
 function Profile({ session, client, open, notify, theme, setTheme }: Props) {

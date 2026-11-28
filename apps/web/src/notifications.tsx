@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Bell, Eye, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   notificationGroups, reminderRules, type NotificationConfig, type NotificationGroup, type NotificationLog,
@@ -26,7 +26,15 @@ export function NotificationControls({ client, notify, administrator = false, pr
     void client.call<NotificationSettings>('/notifications/settings').then(value => {
       if (alive) setSettings(value);
     }).catch(error => { if (alive) setError(errorText(error)); });
-    void browserRegistration().then(value => { if (alive) setRegistration(value); }).catch(() => {});
+    if (!client.demo) void browserRegistration().then(async value => {
+      const subscribed = await value?.pushManager.getSubscription();
+      if (alive) {
+        setRegistration(value);
+        setPermission(!pushSupported() ? 'Trình duyệt chưa hỗ trợ' : Notification.permission === 'granted'
+          ? subscribed ? 'Đã cấp quyền và đăng ký' : 'Đã cấp quyền, chưa đăng ký'
+          : Notification.permission === 'denied' ? 'Đã chặn trong cài đặt' : 'Chưa cấp quyền');
+      }
+    }).catch(() => {});
     return () => { alive = false; };
   }, [client]);
   async function update(preferences: NotificationPreferences) {
@@ -46,7 +54,7 @@ export function NotificationControls({ client, notify, administrator = false, pr
     setBusy(true); setError('');
     try { await run(); } catch (error) { setError(errorText(error)); onError?.(); } finally { setBusy(false); }
   }
-  return <section className="card employee-card">
+  return <section className="card employee-card notification-controls">
     <div className="card-head"><div><h2>{administrator ? 'Thử trên thiết bị này' : 'Thông báo'}</h2>
       <p>{administrator ? 'Gửi mẫu đang xem trước hoặc thông báo thử mặc định.' : 'Nhắc theo lịch ca đã phân.'}</p></div><Bell size={20} aria-hidden="true" /></div>
     {error && <Notice>{error}</Notice>}
@@ -74,7 +82,10 @@ export function NotificationControls({ client, notify, administrator = false, pr
             void perform(() => update({ ...settings.preferences, tone }));
           }}>{toneOptions.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}</select></label>
       </div>}
-      {!settings.publicKey && !client.demo && <Notice>Máy chủ chưa cấu hình Web Push.</Notice>}
+      <div className="notification-device">
+      <h3>Quyền trên thiết bị này</h3>
+      <p role="status">Quyền trên thiết bị · {permission}</p>
+      {!settings.publicKey && !client.demo && <Notice>Dịch vụ nhắc chấm công chưa được cấu hình.</Notice>}
       <div className="notification-actions">
         <button className="button" disabled={busy} onClick={() => void perform(checkPermission)}>Kiểm tra quyền</button>
         <button className="button" disabled={busy || (!administrator && !settings.preferences.enabled) || (!settings.publicKey && !client.demo)}
@@ -93,12 +104,12 @@ export function NotificationControls({ client, notify, administrator = false, pr
           onTest?.();
         }, onTest)}>Gửi thông báo thử</button>
       </div>
-      <p className="card-note" role="status">Quyền trên thiết bị · {permission}</p>
       <details className="notification-guides">
         <summary>Cách bật trên Android và iPhone</summary>
         <p><b>Android.</b> Mở WorkSync trong trình duyệt hỗ trợ, bật nhắc chấm công và chọn Cho phép. Nếu đã chặn, mở quyền của trang trong trình duyệt để bật lại.</p>
         <p><b>iPhone/iPad.</b> Trên iOS hoặc iPadOS 16.4 trở lên, mở WorkSync trong Safari, chọn Chia sẻ → Thêm vào Màn hình chính. Mở WorkSync từ biểu tượng vừa thêm rồi bật nhắc chấm công và chọn Cho phép.</p>
       </details>
+      </div>
     </>}
   </section>;
 }
@@ -128,6 +139,7 @@ export function AdminNotifications({ client, open, notify, person }: {
   const [group, setGroup] = useState<NotificationGroup>('before-in');
   const [tone, setTone] = useState('fun');
   const [previewId, setPreviewId] = useState('');
+  const previewPanel = useRef<HTMLElement>(null);
   const reload = () => setVersion(value => value + 1);
   useEffect(() => {
     let alive = true;
@@ -137,6 +149,7 @@ export function AdminNotifications({ client, open, notify, person }: {
     return () => { alive = false; };
   }, [client, version]);
   const preview = data?.templates.find(t => t.id === previewId);
+  useEffect(() => { if (previewId) previewPanel.current?.focus(); }, [previewId]);
   function editConfig(config: NotificationConfig) {
     open({
       title: 'Lịch nhắc chấm công',
@@ -190,34 +203,38 @@ export function AdminNotifications({ client, open, notify, person }: {
           <dt>{rule.label}</dt><dd>{data.config.offsets[rule.id]} phút</dd>
         </div>)}</dl>
       </section>
+      <div className="notification-library">
       <section className="card employee-card">
         <div className="card-head"><h2>Kho nội dung</h2><button className="button" onClick={() => editTemplate()}><Plus size={16} /> Thêm mẫu</button></div>
-        <div className="notification-actions">
-          <select aria-label="Nhóm thông báo" value={group} onChange={e => setGroup(e.target.value as NotificationGroup)}>
+        <div className="notification-actions notification-filters">
+          <select aria-label="Nhóm thông báo" value={group} onChange={e => { setGroup(e.target.value as NotificationGroup); setPreviewId(''); }}>
             {groupOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
-          <select aria-label="Phong cách mẫu" value={tone} onChange={e => setTone(e.target.value)}>
+          <select aria-label="Phong cách mẫu" value={tone} onChange={e => { setTone(e.target.value); setPreviewId(''); }}>
             {toneOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
         </div>
-        <Table headers={['Tiêu đề', 'Thao tác']} empty="Chưa có mẫu trong nhóm này." rows={data.templates.filter(t => t.group === group && t.tone === tone).map(t => ({
+        <div className="notification-template-list"><Table headers={['Tiêu đề', 'Thao tác']} empty="Chưa có mẫu trong nhóm này." rows={data.templates.filter(t => t.group === group && t.tone === tone).map(t => ({
           key: t.id, cells: [t.title, <div className="inline-actions">
-            <button className="icon-button" title="Xem trước" aria-label={'Xem trước ' + t.title} onClick={() => setPreviewId(t.id)}><Eye size={16} /></button>
+            <button className="icon-button" title="Xem trước" aria-label={'Xem trước ' + t.title} aria-pressed={previewId === t.id}
+              onClick={() => { setPreviewId(t.id); if (previewId === t.id) previewPanel.current?.focus(); }}><Eye size={16} /></button>
             <button className="icon-button" title="Sửa mẫu" aria-label={'Sửa mẫu ' + t.title} onClick={() => editTemplate(t)}><Pencil size={16} /></button>
             <button className="icon-button" title="Xóa mẫu" aria-label={'Xóa mẫu ' + t.title} onClick={() => deleteTemplate(t)}><Trash2 size={16} /></button>
           </div>],
-        }))} />
+        }))} /></div>
       </section>
-      {preview && <section className="card employee-card" aria-label="Xem trước thông báo">
-        <div className="card-head"><div><h2>Xem trước thông báo</h2><p>{notificationGroups[preview.group]}</p></div></div>
-        <div className="card-note"><b>{preview.title}</b><p>{preview.message}</p></div>
-      </section>}
-      <NotificationControls client={client} notify={notify} administrator preview={preview} onTest={reload} />
+      <div className="notification-preview-column">
+        {preview && <section className="notification-preview" aria-label="Xem trước thông báo" ref={previewPanel} tabIndex={-1}>
+          <Bell size={19} aria-hidden="true" /><div><h3>{preview.title}</h3><p>{preview.message}</p></div>
+        </section>}
+        <NotificationControls client={client} notify={notify} administrator preview={preview} onTest={reload} />
+      </div>
+      </div>
       <section className="card employee-card">
         <div className="card-head"><h2>Lịch sử gửi</h2><button className="button" onClick={reload}>Làm mới lịch sử</button></div>
-        <Table headers={['Thời gian', 'Tài khoản', 'Tiêu đề', 'Kết quả', 'Chi tiết']} empty="Chưa có lượt gửi nào." rows={data.logs.map(log => ({
+        <Table mobileCards headers={['Thời gian', 'Tài khoản', 'Tiêu đề', 'Kết quả', 'Chi tiết']} empty="Chưa có lượt gửi nào." rows={data.logs.map(log => ({
           key: log.id, cells: [dd(log.at) + ' ' + hm(log.at), person(log.userId), log.title,
             <Badge tone={log.outcome === 'accepted' ? 'green' : log.outcome === 'retry' ? 'amber' : 'rose'}>
               {log.outcome === 'accepted' ? 'Dịch vụ đã nhận' : log.outcome === 'retry' ? 'Chờ gửi lại' : 'Thất bại'}</Badge>,
-            (log.kind === 'test' ? 'Thử' : 'Lần ' + log.attempt) + ' · ' + log.detail],
+            <details className="audit-detail"><summary>{log.kind === 'test' ? 'Thông báo thử' : 'Lần gửi ' + log.attempt}</summary><code className="wrap-code">{log.detail}</code></details>],
         }))} />
       </section>
     </>}

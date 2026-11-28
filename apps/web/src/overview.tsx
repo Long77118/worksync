@@ -1,5 +1,5 @@
 import {
-  ArrowRight, ArrowUpRight, CalendarDays, ChevronDown, Clock3, DoorOpen, Fingerprint, History, ShieldCheck,
+  ArrowRight, CalendarDays, ChevronDown, ClipboardCheck, Clock3, DoorOpen, History,
   Smartphone, Timer, UserCheck, UserRoundX, UsersRound, type LucideIcon,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -26,6 +26,8 @@ export const auditLabel: Record<string, string> = {
   'shift.assigned': 'đã phân ca', 'shift.reassigned': 'đã đổi ca', 'shift.unassigned': 'đã gỡ ca',
   'security.denied': 'bị từ chối thao tác', 'admin.initialized': 'đã khởi tạo quản trị viên',
   'settings.updated': 'đã cập nhật cài đặt', 'attendance.request_approved': 'đã duyệt điều chỉnh', 'attendance.request_rejected': 'đã từ chối điều chỉnh',
+  'notification.config_updated': 'đã chỉnh lịch nhắc chấm công', 'notification.template_created': 'đã thêm mẫu thông báo',
+  'notification.template_updated': 'đã sửa mẫu thông báo', 'notification.template_deleted': 'đã xóa mẫu thông báo',
 };
 export function statusFor(shift: Assignment, row: Attendance | undefined, now: string, assignments?: Assignment[]) {
   const status = recordStatus(row, shift, now, assignments);
@@ -83,7 +85,6 @@ function Chart({ data, date }: { data: AdminSnapshot; date: string }) {
 }
 export function Overview({ snapshot, session, navigate }: { snapshot: AdminSnapshot; session: Session; navigate: (page: string) => void }) {
   const today = workDate(session.now);
-  const staff = snapshot.staff.filter(user => !user.deletedAt);
   const assigned = snapshot.assignments.filter(shift => shift.date === today);
   const byId = new Map(snapshot.attendance.map(row => [row.assignmentId, row]));
   const rows = assigned.flatMap(shift => {
@@ -94,31 +95,27 @@ export function Overview({ snapshot, session, navigate }: { snapshot: AdminSnaps
   const checkedInPeople = new Set(rows.map(row => row.userId)).size;
   const late = rows.filter(r => r.lateMinutes > 0).length;
   const closed = rows.filter(r => r.checkOut).length;
-  const pending = snapshot.deviceRequests.filter(r => r.status === 'pending').length;
-  const firstName = session.user.name.trim().split(/\s+/).at(-1);
-  const hour = Number(hm(session.now).split(':')[0]);
-  const greeting = hour < 12 ? 'Chào buổi sáng' : hour < 18 ? 'Chào buổi chiều' : 'Chào buổi tối';
+  const pending = [...snapshot.deviceRequests, ...snapshot.attendanceRequests].filter(r => r.status === 'pending').length;
+  const missing = assigned.filter(shift => recordStatus(byId.get(shift.id), shift, session.now).startsWith('missing')).length;
   const activities = snapshot.audits.slice(0, 4);
   return <>
-    <PageTitle title="Tổng quan" subtitle="Theo dõi tình hình chấm công tại nơi làm việc.">
+    <PageTitle title="Tổng quan" subtitle={snapshot.settings.workplaceName}>
       <div className="date-chip"><CalendarDays size={16} />{longDate(session.now)}</div>
     </PageTitle>
-    <section className="welcome">
-      <div className="welcome-copy"><div className="welcome-live"><i /> {snapshot.settings.workplaceName}</div>
-        <h2>{greeting}, {firstName}!</h2>
-        <p>{checkedInPeople} / {scheduledPeople} nhân viên đã vào ca hôm nay.</p>
-        <button className="button welcome-button" onClick={() => navigate('timesheet')}>Xem bảng công <ArrowRight size={15} /></button>
-      </div>
-      <div className="radar" aria-hidden="true"><div className="radar-rings"><div className="radar-tile"><Clock3 size={61} strokeWidth={1.35} /></div></div>
-        <span className="radar-dot radar-dot-first" /><span className="radar-dot radar-dot-second" /><span className="radar-dot radar-dot-third" />
-        <div className="radar-check"><ShieldCheck size={22} /></div><div className="radar-scan"><Fingerprint size={22} /></div>
+    <section className="card admin-attention">
+      <div className="card-head"><h2>Việc cần xử lý</h2><button className="link-button" onClick={() => navigate('timesheet')}>Xem bảng công</button></div>
+      <div className="attention-links">
+        <button onClick={() => navigate('approvals')}><span className="metric-icon metric-indigo"><ClipboardCheck size={18} /></span>
+          <span><strong>{pending} yêu cầu chờ duyệt</strong><small>Thiết bị và điều chỉnh bảng công</small></span><ArrowRight size={16} /></button>
+        <button onClick={() => navigate('attendance')}><span className="metric-icon metric-amber"><Clock3 size={18} /></span>
+          <span><strong>{missing} ca thiếu lượt chấm</strong><small>Trong ngày công hôm nay</small></span><ArrowRight size={16} /></button>
       </div>
     </section>
     <section className="kpi-grid" aria-label="Chỉ số chấm công hôm nay">
-      <KPI label="Tổng nhân viên" value={staff.length} description={staff.filter(u => u.enabled).length + ' đang hoạt động'} icon={UsersRound} variant="indigo" />
+      <KPI label="Nhân viên đã vào ca" value={checkedInPeople} description={scheduledPeople + ' người được phân ca hôm nay'} icon={UsersRound} variant="indigo" />
       <KPI label="Lượt vào ca" value={rows.length} description={closed + ' ca đã chấm ra'} icon={UserCheck} variant="green" />
       <KPI label="Ca chưa chấm vào" value={assigned.length - rows.length} description={assigned.length + ' ca được phân'} icon={UserRoundX} variant="blue" />
-      <KPI label="Đi trễ" value={late} description={rows.length - late + ' lượt vào ca đúng giờ'} icon={Timer} variant="amber" />
+      <KPI label="Lượt vào trễ" value={late} description={rows.length - late + ' lượt vào ca đúng giờ'} icon={Timer} variant="amber" />
     </section>
     <div className="insight-grid">
       <Chart data={snapshot} date={today} />
@@ -129,11 +126,10 @@ export function Overview({ snapshot, session, navigate }: { snapshot: AdminSnaps
           return <div className="activity" key={entry.id}><span className={'metric-icon ' + (entry.action.startsWith('device') ? 'metric-indigo' : 'metric-green')}><Icon size={17} /></span>
             <div><b>{entry.actor === session.user.id ? session.user.name : personName(snapshot.staff, entry.actor)}</b><p>{auditLabel[entry.action] ?? entry.action}</p></div><time>{hm(entry.at)}</time></div>;
         }) : <Empty>Chưa có hoạt động.</Empty>}</div>
-        <button className="pending-link" onClick={() => navigate('approvals')}><span><Smartphone size={16} /> {pending} thiết bị chờ duyệt</span><ArrowUpRight size={16} /></button>
       </section>
     </div>
     <section className="card"><div className="card-head"><div><h2>Chấm công hôm nay</h2><p>Ca làm được phân trong ngày</p></div><button className="button" onClick={() => navigate('attendance')}>Xem tất cả <ArrowRight size={15} /></button></div>
-      <Table headers={['Nhân viên', 'Ca làm việc', 'Giờ vào', 'Giờ ra', 'Trạng thái']} rows={assigned.slice(0, 6).map((a, i) => ({
+      <Table mobileCards headers={['Nhân viên', 'Ca làm việc', 'Giờ vào', 'Giờ ra', 'Trạng thái']} rows={assigned.slice(0, 6).map((a, i) => ({
         key: a.id, cells: [<Person user={snapshot.staff.find(u => u.id === a.userId)} fallback={a.userId} index={i} />, shiftLabel(a), hm(byId.get(a.id)?.checkIn), hm(byId.get(a.id)?.checkOut), <Status code={statusFor(a, byId.get(a.id), session.now)} />],
       }))} />
     </section>

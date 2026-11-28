@@ -1,17 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Activity, AlertCircle, Check, CircleCheck, LoaderCircle, X } from 'lucide-react';
+import { Activity, AlertCircle, CircleCheck, LoaderCircle, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { ZONE, dayOffset, workDate } from '../../../packages/shared/attendance';
 import type { Assignment } from '../../../packages/types';
 import { errorText } from './client';
 
 const time = new Intl.DateTimeFormat('vi-VN', { timeZone: ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-const clock = new Intl.DateTimeFormat('vi-VN', { timeZone: ZONE, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 const local = new Intl.DateTimeFormat('vi-VN', { timeZone: ZONE, day: '2-digit', month: '2-digit', year: 'numeric' });
 const english = new Intl.DateTimeFormat('vi-VN', { timeZone: ZONE, weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' });
 export const hm = (date?: string | null) => date ? time.format(new Date(date)) : '—';
 export const shiftLabel = (shift: Assignment) => 'Ca ' + (shift.slot ?? 1) + ' · ' + shift.name;
-export const hms = (date: number) => clock.format(date);
 export const dd = (date?: string | null) => date ? local.format(new Date(date)) : '—';
 export const longDate = (date: string) => { const s = english.format(new Date(date)); return s.charAt(0).toUpperCase() + s.slice(1); };
 export const rangeFor = (now: string) => ({ from: dayOffset(workDate(now), -30), to: workDate(now) });
@@ -40,10 +38,17 @@ export function Loading() {
 export function Notice({ children }: { children: ReactNode }) {
   return <div className="notice" role="status"><AlertCircle size={18} /><span>{children}</span></div>;
 }
-export function Table({ headers, rows, empty }: { headers: string[]; rows: { key: string; cells: ReactNode[] }[]; empty?: string }) {
-  return rows.length ? <div className="table-scroll"><table>
-    <thead><tr>{headers.map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
-    <tbody>{rows.map(({ key, cells }) => <tr key={key}>{cells.map((cell, i) => <td key={headers[i]}>{cell}</td>)}</tr>)}</tbody>
+export function Table({ headers, rows, empty, mobileCards = false }: {
+  headers: string[]; rows: { key: string; cells: ReactNode[] }[]; empty?: string; mobileCards?: boolean;
+}) {
+  return rows.length ? <div className={'table-scroll' + (mobileCards ? ' table-mobile-cards' : '')}><table role="table">
+    <thead role="rowgroup"><tr role="row">{headers.map(label => <th role="columnheader" scope="col" key={label}>{label}</th>)}</tr></thead>
+    <tbody role="rowgroup">{rows.map(({ key, cells }) => <tr role="row" key={key}>{cells.map((cell, i) => (
+      <td role="cell" key={headers[i]}>
+        {mobileCards && i > 0 && <span className="mobile-cell-label" aria-hidden="true">{headers[i]}</span>}
+        <div className="table-value">{cell}</div>
+      </td>
+    ))}</tr>)}</tbody>
   </table></div> : <Empty>{empty}</Empty>;
 }
 export type Field = {
@@ -62,21 +67,34 @@ export function Fields({ fields }: { fields: Field[] }) {
     </>}
   </label>)}</>;
 }
-type ModalBase = { title: string; note?: string; fields: Field[]; submit?: string; danger?: boolean };
+type ModalBase = { title: string; note?: string; fields: Field[]; submit?: string; success?: string; danger?: boolean; preview?(data: FormData): ReactNode };
 export type ModalContent = ModalBase & (
   | { run(data: FormData): Promise<void>; prepare?: never }
   | { prepare(data: FormData): Promise<() => Promise<unknown>>; run?: never; verifyLabel: string; verifyNote: string }
 );
 export function Modal({ content, close, done }: { content: ModalContent; close: () => void; done: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [verify, setVerify] = useState<(() => Promise<unknown>)>();
+  const [previewData, setPreviewData] = useState<FormData>();
   useEffect(() => {
     const modal = dialog.current;
-    if (modal && !modal.open) modal.showModal();
-    return () => { if (modal?.open) modal.close(); };
-  }, []);
+    if (!modal) return;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!modal.open) modal.showModal();
+    const first = content.danger ? modal.querySelector<HTMLElement>('.modal-actions button') :
+      modal.querySelector<HTMLElement>('form input, form select, form textarea');
+    first?.focus();
+    if (formRef.current) setPreviewData(new FormData(formRef.current));
+    return () => {
+      if (modal.open) modal.close();
+      requestAnimationFrame(() => {
+        if (!document.querySelector('dialog[open]')) (trigger?.isConnected ? trigger : document.getElementById('main'))?.focus();
+      });
+    };
+  }, [content.danger]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -99,8 +117,9 @@ export function Modal({ content, close, done }: { content: ModalContent; close: 
     onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
     <div className="modal-header"><h2 id="modal-title">{content.title}</h2><button className="icon-button" type="button" aria-label="Đóng" onClick={close} disabled={busy}><X size={19} /></button></div>
     {(verify && content.prepare ? content.verifyNote : content.note) && <p className="modal-note">{verify && content.prepare ? content.verifyNote : content.note}</p>}
-    <form onSubmit={submit}>
+    <form ref={formRef} onSubmit={submit} onChange={event => { if (content.preview) setPreviewData(new FormData(event.currentTarget)); }}>
       <div hidden={Boolean(verify)}><Fields fields={content.fields} /></div>
+      {!verify && previewData && content.preview?.(previewData)}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="modal-actions"><button className="button" type="button" onClick={close} disabled={busy}>Hủy</button>
         <button className={'button ' + (content.danger ? 'danger' : 'primary')} disabled={busy}>{busy && <LoaderCircle className="spin" size={16} />}{verify && content.prepare ? content.verifyLabel : content.submit ?? 'Lưu thay đổi'}</button></div>
@@ -114,8 +133,5 @@ export function Toast({ message, close, danger = false }: { message: string; clo
     {danger ? <AlertCircle size={21} /> : <motion.span initial={{ scale: 0.88 }} animate={{ scale: 1 }}><CircleCheck size={21} /></motion.span>}
     <span>{message}</span><button type="button" aria-label="Đóng thông báo" className="icon-button" onClick={close}><X size={16} /></button>
   </motion.div>;
-}
-export function ValidationMark({ positive }: { positive: boolean }) {
-  return positive ? <Check size={15} /> : <AlertCircle size={15} />;
 }
 

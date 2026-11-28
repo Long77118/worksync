@@ -48,7 +48,7 @@ export function calculate(shift: Assignment, checkIn: string, checkOut: string |
     workedMinutes: checkOut ? Math.max(0, Math.floor((Date.parse(checkOut) - workedFrom({ checkIn, startsAt: shift.startsAt })) / MINUTE)) : 0,
   };
 }
-const checkInOpens = (shift: Assignment) => Date.parse(shift.startsAt) - 60 * MINUTE;
+export const checkInOpens = (shift: Assignment) => Date.parse(shift.startsAt) - 60 * MINUTE;
 const checkOutCloses = (endsAt: string) => Date.parse(endsAt) + 240 * MINUTE;
 function checkoutSuperseded(row: Attendance, next: Assignment, epoch: number) {
   return row.userId === next.userId && next.startsAt >= row.endsAt
@@ -76,7 +76,8 @@ export function chooseAction(assignments: Assignment[], rows: Attendance[], now:
   const todayShifts = ordered.filter(a => a.date === today);
   return { action: null, currentAssignment: todayShifts.find(a => a.startsAt > now) ?? todayShifts.at(-1) ?? null };
 }
-export function recordStatus(row: Attendance | undefined, shift: Assignment, now: string, assignments: Assignment[] = []) {
+export type AttendanceStatus = 'closed' | 'working' | 'scheduled' | 'missing-in' | 'missing-out';
+export function recordStatus(row: Attendance | undefined, shift: Assignment, now: string, assignments: Assignment[] = []): AttendanceStatus {
   if (row?.checkOut) return 'closed';
   if (row) {
     const epoch = Date.parse(now);
