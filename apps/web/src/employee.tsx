@@ -44,6 +44,13 @@ function Home({ client, session, home, online, navigate, refresh, open }: Props)
   const action = state?.action;
   const shift = state?.current?.shift;
   useEffect(() => { setConfirmation(undefined); }, [action, shift?.id, online, session.now]);
+  useEffect(() => {
+    const recheck = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine && !inProgress.current && !confirmation) refresh();
+    };
+    document.addEventListener('visibilitychange', recheck);
+    return () => document.removeEventListener('visibilitychange', recheck);
+  }, [confirmation, refresh]);
   if (!state) return <Loading />;
   const { current, next, shifts, missing, receipt, completedMinutes, between } = state;
   const today = workDate(now);
@@ -66,7 +73,7 @@ function Home({ client, session, home, online, navigate, refresh, open }: Props)
       refresh();
     } catch (error) {
       setError(errorText(error));
-      if (confirmation) {
+      if (confirmation || (error instanceof UIError && error.code === 'NETWORK_REQUIRED')) {
         setConfirmation(undefined);
         refresh();
       }
@@ -103,6 +110,7 @@ function Home({ client, session, home, online, navigate, refresh, open }: Props)
           {action && !blocked && !client.demo && <p className="ticket-helper">{confirmation ? 'Bấm xác minh để ghi giờ cho ca này.' : 'WorkSync sẽ yêu cầu xác minh bằng passkey.'}</p>}
           {blocked && <div className="attendance-connection" role="status"><Wifi size={19} aria-hidden="true" /><div>
             <p>{!online ? 'Mất Internet. WorkSync chưa thể xác thực chấm công.' : 'Thiết bị chưa kết nối mạng làm việc được phép.'}</p>
+            {online && session.sourceIp && <p>IP hiện tại <code>{session.sourceIp}</code></p>}
             <button className="link-button" type="button" onClick={refresh} disabled={!online}>Kiểm tra lại kết nối</button>
           </div></div>}
           {error && <p className="form-error" role="alert">{error}</p>}

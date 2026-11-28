@@ -4,7 +4,7 @@ export interface RateLimit { limit(options: { key: string }): Promise<{ success:
 export interface Env {
   APP_ENV: 'development' | 'staging' | 'production'; WEB_ORIGIN: string; API_ORIGIN: string;
   RP_ID: string; FIREBASE_PROJECT_ID: string; GOOGLE_SERVICE_EMAIL: string; GOOGLE_PRIVATE_KEY: string;
-  DEVICE_HMAC_KEY: string; DEV_SOURCE_IP?: string; API_LIMIT: RateLimit; SENSITIVE_LIMIT: RateLimit;
+  DEVICE_HMAC_KEY: string; DEV_SOURCE_IP?: string; API_LIMIT: RateLimit; USER_LIMIT: RateLimit; SENSITIVE_LIMIT: RateLimit;
   WEB_PUSH_PUBLIC_KEY?: string; WEB_PUSH_PRIVATE_KEY?: string; WEB_PUSH_SUBJECT?: string;
 }
 export interface Device extends DeviceView {

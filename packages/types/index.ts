@@ -37,6 +37,7 @@ export interface DeviceRequest {
 export interface AttendanceRequest {
   id: string; userId: string; date: string; checkIn: string; checkOut: string | null;
   reason: string; createdAt: string; status: Decision; decidedAt?: string; decisionReason?: string;
+  baseVersion?: string;
 }
 export interface Audit {
   id: string; actor: string; action: string; target: string; at: string; detail: string;
@@ -45,6 +46,7 @@ export interface Settings { workplaceName: string; address: string }
 export interface Session {
   user: User; now: string; device: DeviceView | null; deviceAccess: boolean;
   networkAllowed: boolean; networkName: string | null; workplaceName: string;
+  sourceIp?: string | null;
   deviceIssue?: 'fingerprint_changed' | 'device_required';
 }
 export interface EmployeeHome {

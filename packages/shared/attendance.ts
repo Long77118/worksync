@@ -36,6 +36,18 @@ export function overlapsAssignment(assignment: Assignment, other: Assignment) {
 const minuteDelta = (a: string, b: string) => Math.max(0, Math.floor((Date.parse(a) - Date.parse(b)) / MINUTE));
 export const workedFrom = (row: Pick<Attendance, 'checkIn' | 'startsAt'>) =>
   Math.max(Date.parse(row.checkIn), Date.parse(row.startsAt));
+export const workedOverlap = (row: Attendance, other: Attendance) =>
+  row.userId === other.userId && row.assignmentId !== other.assignmentId && row.checkOut !== null && other.checkOut !== null
+    && Math.max(workedFrom(row), workedFrom(other)) < Math.min(Date.parse(row.checkOut), Date.parse(other.checkOut));
+
+export function adjustmentBaseVersion(shift: Assignment, row: Attendance | null) {
+  return JSON.stringify([shift.shiftId, shift.name, shift.startsAt, shift.endsAt, shift.graceMinutes,
+    row && [row.checkIn, row.checkOut, row.workedMinutes, row.lateMinutes, row.earlyMinutes, row.overtimeMinutes,
+      Boolean(row.adjusted), Boolean(row.missingOut)]]);
+}
+export const adjustmentIsCurrent = (expected: string | undefined, shift: Assignment, row: Attendance | null) =>
+  expected === undefined ? row === null : expected === adjustmentBaseVersion(shift, row);
+
 export function calculate(shift: Assignment, checkIn: string, checkOut: string | null, adjusted = false): Attendance {
   const late = Date.parse(checkIn) > Date.parse(shift.startsAt) + shift.graceMinutes * MINUTE;
   return {

@@ -1,8 +1,8 @@
 import type { Assignment, Attendance, Audit, Settings, User } from '../../../packages/types';
-import { assignmentKey, assignmentSlots, chooseAction, dayOffset, recordsWithMissingOut, workDates } from '../../../packages/shared/attendance';
+import { assignmentKey, assignmentSlots, chooseAction, dayOffset, recordsWithMissingOut, workedOverlap, workDates } from '../../../packages/shared/attendance';
 import { checkActor, type Actor } from './identity';
 import { type Reader, type Transaction, between, eq } from './store';
-import { iso } from './http';
+import { conflict, iso } from './http';
 
 export const settingsPath = 'workplaces/main';
 export const defaultSettings: Settings = { workplaceName: 'WorkSync', address: '' };
@@ -13,6 +13,25 @@ export function audit(tx: Transaction, actor: string, action: string, target: st
 }
 export const currentActor = async (db: Reader, actor: Actor, admin = false) =>
   checkActor(await db.get<User>('users/' + actor.user.id), actor, admin);
+
+export async function requireSeparateWorkedTime(tx: Transaction, row: Attendance, adjustmentAt?: string) {
+  if (!row.checkOut) return;
+  // Under 24 hours per shift plus 8 hours for adjustments can cross two midnights.
+  const paths = [-2, -1, 0, 1, 2].flatMap(offset => assignmentSlots.map(slot =>
+    'attendance/' + assignmentKey(row.userId, dayOffset(row.date, offset), slot)));
+  const nearby = await tx.getMany<Attendance>(paths);
+  if (nearby.some(other => other && workedOverlap(row, other))) {
+    throw conflict('Giờ công bị trùng với ca khác của nhân viên. Hãy kiểm tra lại giờ vào và giờ ra của các ca.');
+  }
+  if (adjustmentAt && nearby.some(other => other && !other.checkOut && !other.missingOut
+    && workedOverlap(row, { ...other, checkOut: adjustmentAt }))) {
+    const { action, currentAssignment, records } = await workState(tx, row.userId, adjustmentAt);
+    const active = action === 'out' && records.find(other => other.assignmentId === currentAssignment?.id);
+    if (active && workedOverlap(row, { ...active, checkOut: adjustmentAt })) {
+      throw conflict('Giờ công bị trùng với ca đang mở của nhân viên. Hãy đợi chấm ra hoặc kiểm tra lại khoảng giờ điều chỉnh.');
+    }
+  }
+}
 
 export async function workState(db: Reader, userId: string, now: string) {
   const keys = workDates(now).flatMap(day => assignmentSlots.map(slot => assignmentKey(userId, day, slot)));

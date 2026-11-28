@@ -15,6 +15,10 @@ FIREBASE_PROJECT_ID = "worksync-dev"
 [[env.development.ratelimits]]
 name = "API_LIMIT"
 namespace_id = "11001"
+simple = { limit = 600, period = 60 }
+[[env.development.ratelimits]]
+name = "USER_LIMIT"
+namespace_id = "11003"
 simple = { limit = 90, period = 60 }
 [[env.development.ratelimits]]
 name = "SENSITIVE_LIMIT"
@@ -30,6 +34,10 @@ APP_ENV = "staging"
 [[env.staging.ratelimits]]
 name = "API_LIMIT"
 namespace_id = "11021"
+simple = { limit = 600, period = 60 }
+[[env.staging.ratelimits]]
+name = "USER_LIMIT"
+namespace_id = "11023"
 simple = { limit = 90, period = 60 }
 [[env.staging.ratelimits]]
 name = "SENSITIVE_LIMIT"
@@ -54,6 +62,10 @@ custom_domain = true
 [[env.production.ratelimits]]
 name = "API_LIMIT"
 namespace_id = "11011"
+simple = { limit = 600, period = 60 }
+[[env.production.ratelimits]]
+name = "USER_LIMIT"
+namespace_id = "11013"
 simple = { limit = 90, period = 60 }
 [[env.production.ratelimits]]
 name = "SENSITIVE_LIMIT"

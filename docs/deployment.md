@@ -36,7 +36,7 @@ npx wrangler secret put DEVICE_HMAC_KEY --env production
 npx wrangler deploy --env production
 ```
 
-Kiểm tra endpoint `/health`. Xác nhận custom domain có HTTPS, không có Worker proxy cùng zone phía trước và không có cấu hình ghi đè `CF-Connecting-IP`. Worker mặc định từ chối khi không nhận được địa chỉ edge hợp lệ. Dùng zone rule chặn subrequest Worker nếu zone của bạn có nhiều Worker cùng hostname hoặc chính sách vận hành yêu cầu.
+Kiểm tra endpoint `/health` để xác nhận cấu hình Worker. Sau đó đăng nhập và đọc phiên để kiểm tra Firebase Auth, IAM và kết nối Firestore. Xác nhận custom domain có HTTPS và trỏ trực tiếp đến Worker. Tắt chế độ Pseudo IPv4 **Overwrite Headers** và giữ header `CF-Connecting-IP`. Worker từ chối khi thiếu IP tin cậy hoặc nhận địa chỉ Pseudo IPv4 thay cho IPv6 thật. Dùng zone rule chặn subrequest Worker nếu zone có nhiều Worker dùng chung hostname API. [Cloudflare Pseudo IPv4](https://developers.cloudflare.com/network/pseudo-ipv4/)
 
 ## Cloudflare Pages
 
@@ -47,10 +47,10 @@ Kiểm tra endpoint `/health`. Xác nhận custom domain có HTTPS, không có W
 
 ## Mạng đầu tiên
 
-1. Kết nối Internet của doanh nghiệp với VPN trên thiết bị quản trị đã tắt. Trong **Mạng làm việc**, kiểm tra IP Cloudflare, chọn **Đăng ký IP hiện tại** hoặc nhập IPv4/IPv6/CIDR đã được bộ phận mạng xác nhận.
-2. Thử **Kiểm tra kết nối** trên đường mạng đúng. Sau đó kiểm tra lại qua dữ liệu di động hoặc ISP khác.
-3. Tạo nhân viên, mẫu ca và phân ca phù hợp với ngày hiện tại. Nhân viên đăng ký thiết bị trên điện thoại, quản trị viên duyệt, sau đó kiểm tra check-in và check-out.
-4. Khi ISP đổi IP, cập nhật danh sách thủ công và tắt IP cũ. Giữ whitelist hẹp khi mạng dùng IP động, VPN hoặc CGNAT.
+1. Kết nối Internet của doanh nghiệp với VPN trên thiết bị quản trị đã tắt. Trong **Mạng làm việc**, bấm **Kiểm tra kết nối** và xem IP do Worker trả về. **Đăng ký IP hiện tại** dùng IPv4 /32 hoặc IPv6 /64. Nếu mạng cấp cả IPv4 và IPv6, kiểm tra cả hai đường kết nối và thêm từng dải do bộ phận mạng xác nhận. Khi nhập tay một IPv6 không có tiền tố, ứng dụng dùng /128.
+2. Tạo tài khoản và lịch thử. Trên điện thoại đã duyệt, thử chấm vào và chấm ra trên Wi-Fi làm việc. Lặp lại trên dữ liệu di động để xác nhận thao tác bị chặn ngoài dải đã cấp. Chuyển sang mạng ngoài danh sách sau khi nút **Xác minh passkey** hiện rồi kiểm tra Firestore giữ nguyên bảng công.
+3. Để thử giờ cao điểm, cho nhóm dự kiến dùng chung Wi-Fi chấm vào hoặc ra trong một phút. Kiểm tra lỗi 429, thời gian phản hồi và số lượt đã ghi. Sau đó thử tắt một dải đã cấp khi còn challenge đang mở.
+4. Khi ISP đổi IP, đối chiếu địa chỉ nhân viên thấy trong màn hình chấm công, thêm dải đã xác minh rồi tắt IP cũ. Nếu ISP dùng CGNAT, IP công cộng có thể được nhiều thuê bao chia sẻ. Chọn đường Internet có IP ra riêng khi cần phân biệt điểm làm việc chính xác.
 
 ## Tài liệu chính thức và giấy phép
 

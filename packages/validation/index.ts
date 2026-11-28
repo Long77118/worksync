@@ -44,7 +44,9 @@ export const shiftForm = z.object({ name: text(), start: time, end: time, graceM
 export const assignmentForm = z.object({
   userId: id, date, shiftId: id, slot: z.number().int().min(1).max(3).default(1), createOnly: z.boolean().optional(),
 }).strict();
-export const networkForm = z.object({ name: text(), cidr: z.string().trim().max(80), enabled: z.boolean() }).strict();
+const cidrInput = z.string().trim().max(80);
+export const networkForm = z.object({ name: text(), cidr: cidrInput, enabled: z.boolean(), expectedCidr: cidrInput.min(1).optional() })
+  .strict().refine(row => !row.expectedCidr || !row.cidr);
 export const adjustmentForm = z.object({
   assignmentId: id, checkIn: z.iso.datetime({ precision: 3 }), checkOut: z.iso.datetime({ precision: 3 }).nullable(), reason,
 }).strict();

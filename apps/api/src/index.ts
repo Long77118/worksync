@@ -16,8 +16,8 @@ import {
 import { cleanup } from './maintenance';
 import { notificationRoutes } from './notification-routes';
 import { cleanupNotifications, runNotifications } from './notifications';
-import type { Assignment, AttendanceRequest } from '../../../packages/types';
-import { requestedTimesFit } from '../../../packages/shared/attendance';
+import type { Assignment, Attendance, AttendanceRequest } from '../../../packages/types';
+import { adjustmentBaseVersion, requestedTimesFit } from '../../../packages/shared/attendance';
 import {
   action, adjustmentForm, assignmentForm, dateRange, decisionForm, employeeForm, employeeUpdate, enrollFinish,
   enrollOptions, id, networkForm, punchFinish, reason, settingsForm, shiftForm,
@@ -73,6 +73,7 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
     if (!(await c.env.API_LIMIT.limit({ key: ip ?? 'local' })).success) throw new AppError(429, 'LIMIT', 'Quá nhiều yêu cầu. Vui lòng thử lại sau.');
     const db = deps.database(c.env);
     const actor = await deps.authenticate(c.env, db, token);
+    if (!(await c.env.USER_LIMIT.limit({ key: actor.user.id })).success) throw new AppError(429, 'LIMIT', 'Quá nhiều yêu cầu. Vui lòng thử lại sau.');
     c.set('db', db);
     c.set('actor', actor);
     c.set('ip', ip);
@@ -82,9 +83,17 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
     await next();
   });
   app.get('/health', c => {
-    if (c.env?.APP_ENV === 'staging' && (
-      !c.env.GOOGLE_SERVICE_EMAIL || !c.env.GOOGLE_PRIVATE_KEY || (c.env.DEVICE_HMAC_KEY?.length ?? 0) < 32
-    )) return c.json({ status: 'configuration_required' }, 503);
+    const env = c.env;
+    if (env?.APP_ENV === 'development') return c.json({ status: 'ok' });
+    const web = URL.parse(env?.WEB_ORIGIN ?? '');
+    const api = URL.parse(env?.API_ORIGIN ?? '');
+    if (!web || !api || web.protocol !== 'https:' || api.protocol !== 'https:' || web.origin !== env.WEB_ORIGIN
+      || api.origin !== env.API_ORIGIN || web.hostname !== env.RP_ID || web.hostname === 'worksync.example.com'
+      || api.hostname === 'api.worksync.example.com' || !/^[a-z][a-z\d-]{4,28}[a-z\d]$/.test(env.FIREBASE_PROJECT_ID ?? '')
+      || env.FIREBASE_PROJECT_ID === 'replace-project-id' || !env.GOOGLE_SERVICE_EMAIL || !env.GOOGLE_PRIVATE_KEY
+      || (env.DEVICE_HMAC_KEY?.length ?? 0) < 32 || !env.API_LIMIT || !env.USER_LIMIT || !env.SENSITIVE_LIMIT) {
+      return c.json({ status: 'configuration_required' }, 503);
+    }
     return c.json({ status: 'ok' });
   });
   app.get('/v1/session', async c => c.json(await session(c.var.db, c.var.actor.user, await binding(c), c.var.ip)));
@@ -123,15 +132,18 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
     const request = await db.transaction(async tx => {
       const user = await currentActor(tx, actor);
       await approved(tx, user, device);
-      const shift = await tx.get<Assignment>('shiftAssignments/' + assignmentId);
+      const path = 'attendanceRequests/' + assignmentId;
+      const [shift, prior, pending] = await Promise.all([
+        tx.get<Assignment>('shiftAssignments/' + assignmentId), tx.get<Attendance>('attendance/' + assignmentId),
+        tx.get<AttendanceRequest>(path),
+      ]);
       const now = iso();
       if (!shift || shift.userId !== user.id || !requestedTimesFit(shift, input.checkIn, input.checkOut, now)) {
         throw conflict('Không có ca phù hợp với thời gian yêu cầu.');
       }
-      const path = 'attendanceRequests/' + assignmentId;
-      const pending = await tx.get<AttendanceRequest>(path);
       if (pending?.status === 'pending') throw conflict('Ca này đã có yêu cầu đang chờ xử lý.');
-      const row: AttendanceRequest = { ...input, id: assignmentId, date: shift.date, userId: user.id, createdAt: now, status: 'pending' };
+      const row: AttendanceRequest = { ...input, id: assignmentId, date: shift.date, userId: user.id, createdAt: now, status: 'pending',
+        baseVersion: adjustmentBaseVersion(shift, prior) };
       tx.set(path, row);
       audit(tx, user.id, 'attendance.requested', assignmentId);
       return row;

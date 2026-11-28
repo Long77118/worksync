@@ -81,6 +81,7 @@
 .attendance-ticket .form-error { margin:12px 0 0; color:var(--rose); }
 .attendance-connection { display:flex; gap:9px; align-items:flex-start; margin-top:12px; padding:10px 12px; background:var(--wait-surface); border:1px solid var(--wait-edge); border-radius:11px; color:var(--wait-ink); font-size:12px; }
 .attendance-connection svg { margin-top:2px; }
+.attendance-connection code { overflow-wrap:anywhere; }
 .attendance-connection .link-button { color:var(--wait-ink); min-height:30px; }
 .punch-receipt { display:flex; gap:12px; align-items:center; padding:13px 16px; border-radius:12px; background:var(--receipt-surface); color:var(--receipt-ink); }
 .punch-receipt strong { font-size:14px; }

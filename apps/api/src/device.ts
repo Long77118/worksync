@@ -10,8 +10,8 @@ import { type Actor } from './identity';
 import type { Challenge, Credential, Device, Env } from './models';
 import { base64, digest, equalHash, from64, hmac, secret } from './crypto';
 import { AppError, conflict, denied, iso, must } from './http';
-import { audit, currentActor, defaultSettings, settingsPath, workState } from './records';
-import { matchNetwork, networkPolicy } from './network';
+import { audit, currentActor, defaultSettings, requireSeparateWorkedTime, settingsPath, workState } from './records';
+import { matchNetwork, networkPolicy, requireWorkNetwork } from './network';
 import type { Database, Reader, Transaction } from './store';
 import { eq } from './store';
 import { notificationSubscriptionPath } from './notification-push';
@@ -58,6 +58,7 @@ export async function session(db: Reader, user: User, binding: Proof | null, sou
     user: { id: user.id, email: user.email, phone: user.phone, name: user.name, team: user.team, role: user.role, enabled: true, createdAt: user.createdAt },
     now, device: known ? deviceView(known) : null, deviceAccess: access,
     networkAllowed: Boolean(network), networkName: network?.name ?? null,
+    sourceIp: access ? source : undefined,
     workplaceName: work?.workplaceName ?? defaultSettings.workplaceName,
     deviceIssue: access ? undefined : issue ?? 'device_required',
   };
@@ -155,7 +156,7 @@ export async function punchOptions(env: Env, db: Database, actor: Actor, binding
     const now = iso();
     const user = await currentActor(tx, actor);
     const device = await approved(tx, user, binding, now);
-    if (!matchNetwork(source, await networkPolicy(tx))) throw denied('Hãy kết nối mạng làm việc đã được duyệt.');
+    requireWorkNetwork(source, await networkPolicy(tx));
     const status = await workState(tx, user.id, now);
     if (status.action !== action || !status.currentAssignment) throw conflict('Ca làm hiện tại không hỗ trợ thao tác này.');
     const stored = must(await tx.get<Credential>(credentialPath(device.credentialKey)));
@@ -178,8 +179,7 @@ export async function punch(env: Env, db: Database, actor: Actor, binding: Proof
     const user = await currentActor(tx, actor);
     const now = iso();
     const device = await approved(tx, user, binding, now);
-    const network = matchNetwork(source, await networkPolicy(tx));
-    if (!network) throw denied('Hãy kết nối mạng làm việc đã được duyệt.');
+    const network = requireWorkNetwork(source, await networkPolicy(tx));
     const challenge = usable(await tx.get<Challenge>(challengePath(input.challengeId)), user.id);
     if (challenge.kind === 'register' || challenge.deviceId !== device.id) throw denied('Phiên xác minh không khớp thiết bị.');
     if (challenge.usedAt) {
@@ -210,6 +210,7 @@ export async function punch(env: Env, db: Database, actor: Actor, binding: Proof
     }
     const previous = status.records.find(r => r.assignmentId === shift.id);
     const record = calculate(shift, challenge.kind === 'in' ? now : must(previous).checkIn, challenge.kind === 'out' ? now : null, previous?.adjusted);
+    await requireSeparateWorkedTime(tx, record);
     const fp = must(binding).fingerprintHash;
     const updateSignal = !device.fingerprintHash || (device.fingerprintUntil ?? '') <= now;
     const matches = updateSignal ? await tx.query<Device>('devices', { filters: [eq('fingerprintHash', fp)] }) : [];

@@ -1,17 +1,13 @@
-import ipaddr from 'ipaddr.js';
 import type { Network } from '../../../packages/types';
+import { canonicalCidr, matchNetwork, parseAddress } from '../../../packages/shared/network';
 import { AppError } from './http';
 import type { Env } from './models';
 import type { Reader } from './store';
 import type { NetworkPolicy } from './models';
 
 export const NETWORK_PATH = 'networkPolicies/workplace';
-function parseAddress(input: string) {
-  if (!/^[0-9A-Fa-f:.]+$/.test(input)) return null;
-  if (!input.includes(':') && !ipaddr.IPv4.isValidFourPartDecimal(input)) return null;
-  if (!ipaddr.isValid(input)) return null;
-  return ipaddr.process(input);
-}
+export { matchNetwork };
+
 export function sourceIp(request: Request, env: Env): string | null {
   let value: string | null;
   if (env.APP_ENV === 'development') value = env.DEV_SOURCE_IP ?? null;
@@ -24,34 +20,19 @@ export function sourceIp(request: Request, env: Env): string | null {
   if (!value) return null;
   const address = parseAddress(value);
   if (!address || address.toString() === '2a06:98c0:3600::103') return null;
+  // Pseudo IPv4 in overwrite mode cannot identify the actual IPv6 workplace network.
+  if (env.APP_ENV !== 'development' && address.kind() === 'ipv4' && address.toByteArray()[0] >= 240) return null;
   return address.toString();
 }
 export function normalizeCidr(input: string, defaultIpv6Prefix: 64 | 128 = 128) {
-  const [host, prefix, extra] = input.split('/');
-  const address = parseAddress(host);
-  const bits = address?.kind() === 'ipv6' ? 128 : 32;
-  const count = prefix === undefined ? (bits === 128 ? defaultIpv6Prefix : bits) : Number(prefix);
-  if (extra !== undefined || !address || (prefix !== undefined && !/^\d{1,3}$/.test(prefix))
-    || count < 1 || count > bits) throw new AppError(400, 'CIDR', 'Nhập địa chỉ IPv4, IPv6 hoặc CIDR hợp lệ.');
-  const bytes = address.toByteArray().map((byte, i) => {
-    const n = Math.min(8, Math.max(0, count - i * 8));
-    return byte & (0xff << (8 - n));
-  });
-  return ipaddr.fromByteArray(bytes).toString() + '/' + count;
+  const cidr = canonicalCidr(input, defaultIpv6Prefix);
+  if (!cidr) throw new AppError(400, 'CIDR', 'Nhập địa chỉ IPv4, IPv6 hoặc CIDR hợp lệ.');
+  return cidr;
 }
-export function matchNetwork(ip: string | null, networks: Network[]) {
-  if (!ip) return null;
-  const address = parseAddress(ip);
-  if (!address) return null;
-  return networks.find(network => {
-    if (!network.enabled) return false;
-    const [base, prefix] = network.cidr.split('/');
-    const candidate = parseAddress(base);
-    const mask = Number(prefix);
-    if (address instanceof ipaddr.IPv4 && candidate instanceof ipaddr.IPv4) return address.match(candidate, mask);
-    if (address instanceof ipaddr.IPv6 && candidate instanceof ipaddr.IPv6) return address.match(candidate, mask);
-    return false;
-  }) ?? null;
+export function requireWorkNetwork(source: string | null, networks: Network[]) {
+  const network = matchNetwork(source, networks);
+  if (!network) throw new AppError(403, 'NETWORK_REQUIRED', 'Hãy kết nối mạng làm việc đã được duyệt.');
+  return network;
 }
 export const networkPolicy = async (db: Reader) => (await db.get<NetworkPolicy>(NETWORK_PATH))?.networks ?? [];
 

@@ -1,11 +1,12 @@
 import {
-  assignmentFor, assignmentKey, calculate, chooseAction, dayOffset, instant, missedCheckouts, overlapsAssignment,
-  recordsWithMissingOut, requestedTimesFit, workDate, workDates,
+  adjustmentBaseVersion, adjustmentIsCurrent, assignmentFor, assignmentKey, calculate, chooseAction, dayOffset, instant, missedCheckouts, overlapsAssignment,
+  recordsWithMissingOut, requestedTimesFit, workedOverlap, workDate, workDates,
 } from '../../../packages/shared/attendance';
+import { canonicalCidr, matchNetwork } from '../../../packages/shared/network';
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, Network, Role, Session, Settings, Shift, User,
 } from '../../../packages/types';
-import { adjustmentForm, assignmentForm, employeeForm } from '../../../packages/validation';
+import { adjustmentForm, assignmentForm, employeeForm, networkForm } from '../../../packages/validation';
 import type { Call, Client } from './client';
 import { UIError } from './client';
 import { demoNotifications } from './notification-demo';
@@ -66,12 +67,15 @@ function seed(): AdminSnapshot {
     id: 'pending' + j, userId: staff[i].id, label: 'Thiết bị cá nhân mới', createdAt: instant(demoDate, '09:15'),
     state: 'pending', credentialType: 'multiDevice', backedUp: true, collision: j === 1,
   }));
+  const requestDate = dayOffset(demoDate, -1);
+  const requestedShift = assignments.find(row => row.id === assignmentKey(staff[5].id, requestDate))!;
   return {
     staff, assignments, attendance, shifts: [...shifts], devices: [...pendingDevices, ...devices], sourceIp: '203.0.113.24',
     deviceRequests: pendingDevices.map(d => ({ id: d.id, deviceId: d.id, userId: d.userId, reason: 'Đổi sang điện thoại mới.', status: 'pending', createdAt: d.createdAt })),
     attendanceRequests: [{
-      id: assignmentKey(staff[5].id, dayOffset(demoDate, -1)), userId: staff[5].id, date: dayOffset(demoDate, -1), checkIn: instant(dayOffset(demoDate, -1), '08:00'),
-      checkOut: instant(dayOffset(demoDate, -1), '17:00'), reason: 'Quên ghi nhận giờ ra ca.', createdAt: now(), status: 'pending',
+      id: requestedShift.id, userId: requestedShift.userId, date: requestDate, checkIn: instant(requestDate, '08:00'),
+      checkOut: instant(requestDate, '17:00'), reason: 'Xin điều chỉnh giờ công.', createdAt: now(), status: 'pending',
+      baseVersion: adjustmentBaseVersion(requestedShift, attendance.find(row => row.id === requestedShift.id) ?? null),
     }],
     networks: [{ id: 'net1', name: 'Văn phòng chính', cidr: '203.0.113.24/32', enabled: true, updatedAt: instant('2026-11-23', '09:00') }],
     settings: { workplaceName: 'Văn phòng chính', address: '18 Nguyễn Huệ, TP. Hồ Chí Minh' },
@@ -119,23 +123,40 @@ export function demoClient(): Client {
     data.audits.unshift(row);
     save();
   };
-  const work = () => {
+  const work = (uid = user().id) => {
     const time = now();
     const dates = workDates(time);
-    const assignments = data.assignments.filter(x => x.userId === user().id && dates.includes(x.date));
-    const records = data.attendance.filter(x => x.userId === user().id && dates.includes(x.date));
+    const assignments = data.assignments.filter(x => x.userId === uid && dates.includes(x.date));
+    const records = data.attendance.filter(x => x.userId === uid && dates.includes(x.date));
     return { assignments, records, ...chooseAction(assignments, records, time) };
   };
-  const network = () => data.networks.find(n => n.enabled && (n.cidr === data.sourceIp || n.cidr === data.sourceIp + '/32')) ?? null;
+  const network = () => matchNetwork(data.sourceIp, data.networks);
   const access = () => user().enabled ? data.devices.find(d => d.userId === user().id && d.state === 'active') : undefined;
   const adjustmentShift = (uid: string, assignmentId: string, input: Pick<Attendance, 'checkIn' | 'checkOut'>) => {
     const shift = data.assignments.find(x => x.id === assignmentId && x.userId === uid);
     if (!shift || !requestedTimesFit(shift, input.checkIn, input.checkOut, now())) throw new UIError('Không có ca phù hợp với thời gian yêu cầu.');
     return shift;
   };
-  const addAdjustment = (uid: string, assignmentId: string, input: Pick<AttendanceRequest, 'checkIn' | 'checkOut' | 'reason'>) => {
+  const requireSeparateWorkedTime = (row: Attendance, adjustment = false) => {
+    if (data.attendance.some(other => workedOverlap(row, other))) {
+      throw new UIError('Giờ công bị trùng với ca khác của nhân viên. Hãy kiểm tra lại giờ vào và giờ ra của các ca.');
+    }
+    if (adjustment && row.checkOut) {
+      const { action, currentAssignment, records } = work(row.userId);
+      const active = action === 'out' && records.find(other => other.assignmentId === currentAssignment?.id);
+      if (active && workedOverlap(row, { ...active, checkOut: now() })) {
+        throw new UIError('Giờ công bị trùng với ca đang mở của nhân viên. Hãy đợi chấm ra hoặc kiểm tra lại khoảng giờ điều chỉnh.');
+      }
+    }
+  };
+  const addAdjustment = (uid: string, assignmentId: string, input: Pick<AttendanceRequest, 'checkIn' | 'checkOut' | 'reason'>, request?: AttendanceRequest) => {
     const shift = adjustmentShift(uid, assignmentId, input);
+    const prior = data.attendance.find(row => row.id === shift.id) ?? null;
+    if (request && !adjustmentIsCurrent(request.baseVersion, shift, prior)) {
+      throw new UIError('Bảng công đã thay đổi hoặc yêu cầu cũ thiếu dữ liệu đối chiếu. Hãy xem bảng công trước khi từ chối hoặc ghi điều chỉnh mới.');
+    }
     const row = calculate(shift, input.checkIn, input.checkOut, true);
+    requireSeparateWorkedTime(row, true);
     data.attendance = [...data.attendance.filter(x => x.id !== row.id), row];
     addAudit('attendance.adjusted', row.id, input.reason);
     return row;
@@ -147,7 +168,8 @@ export function demoClient(): Client {
       const session: Session = { user: user(), now: now(), device: role === 'employee'
         ? access() ?? data.devices.find(d => d.userId === user().id) ?? null : null,
         deviceAccess: role === 'admin' || Boolean(access()), networkAllowed: Boolean(network()),
-        networkName: network()?.name ?? null, workplaceName: data.settings.workplaceName };
+        networkName: network()?.name ?? null, workplaceName: data.settings.workplaceName,
+        sourceIp: role === 'admin' || access() ? data.sourceIp : undefined };
       return session as T;
     }
     if (role === 'employee' && !user().enabled) throw new UIError('Tài khoản đang bị vô hiệu hóa.');
@@ -174,7 +196,9 @@ export function demoClient(): Client {
       const { assignmentId, ...draft } = parsed.data;
       const shift = adjustmentShift(user().id, assignmentId, draft);
       if (data.attendanceRequests.some(r => r.id === assignmentId && r.status === 'pending')) throw new UIError('Ca này đã có yêu cầu đang chờ.');
-      const request: AttendanceRequest = { ...draft, id: assignmentId, date: shift.date, userId: user().id, createdAt: now(), status: 'pending' };
+      const prior = data.attendance.find(row => row.id === assignmentId) ?? null;
+      const request: AttendanceRequest = { ...draft, id: assignmentId, date: shift.date, userId: user().id, createdAt: now(), status: 'pending',
+        baseVersion: adjustmentBaseVersion(shift, prior) };
       data.attendanceRequests = [request, ...data.attendanceRequests.filter(r => r.id !== assignmentId)];
       addAudit('attendance.requested', request.id);
       return request as T;
@@ -241,8 +265,19 @@ export function demoClient(): Client {
         addAudit('network.deleted', existing.id, 'Đã xóa ' + existing.name + ' (' + existing.cidr + ').');
         return { ok: true } as T;
       }
-      const row = { ...input, cidr: String(input.cidr || data.sourceIp + '/32'), id: id ?? createId(), updatedAt: now() } as Network;
+      const parsed = networkForm.safeParse(input);
+      if (!parsed.success) throw new UIError('Kiểm tra lại tên mạng và địa chỉ đã nhập.');
+      const cidr = canonicalCidr(parsed.data.cidr || data.sourceIp || '', parsed.data.cidr ? 128 : 64);
+      if (!cidr) throw new UIError('Nhập địa chỉ IPv4, IPv6 hoặc CIDR hợp lệ.');
+      if (parsed.data.expectedCidr && parsed.data.expectedCidr !== cidr) {
+        throw new UIError('Kết nối đã đổi sang dải IP khác. Hãy đóng hộp thoại và kiểm tra lại kết nối trước khi đăng ký.');
+      }
+      if (!existing && data.networks.length >= 100) throw new UIError('Đã đạt giới hạn 100 mạng làm việc.');
+      if (parsed.data.enabled && data.networks.some(n => n.id !== id && n.cidr === cidr && n.enabled)) throw new UIError('Mạng này đã có trong danh sách được phép.');
+      const row: Network = { name: parsed.data.name, enabled: parsed.data.enabled, cidr, id: id ?? createId(), updatedAt: now() };
       data.networks = [...data.networks.filter(x => x.id !== row.id), row];
+      addAudit('network.updated', row.id, row.name + ' ' + row.cidr);
+      return { network: row, currentNetwork: matchNetwork(data.sourceIp, [row]) } as T;
     } else if (collection === 'shifts') {
       const existing = id ? data.shifts.find(s => s.id === id) : undefined;
       if (id && !existing) throw new UIError('Không tìm thấy mẫu ca.');
@@ -258,6 +293,7 @@ export function demoClient(): Client {
       if (method === 'DELETE') {
         if (!data.assignments.some(x => x.id === id)) throw new UIError('Không tìm thấy ca làm việc.');
         if (data.attendance.some(x => x.id === id)) throw new UIError('Ca đã có bản ghi chấm công.');
+        if (data.attendanceRequests.some(r => r.id === id && r.status === 'pending')) throw new UIError('Hãy xử lý yêu cầu điều chỉnh đang chờ trước khi xóa ca.');
         data.assignments = data.assignments.filter(x => x.id !== id);
       } else {
         const parsed = assignmentForm.safeParse(input);
@@ -271,6 +307,7 @@ export function demoClient(): Client {
         if (data.attendance.some(x => x.id === row.id)) throw new UIError('Ca đã có bản ghi chấm công.');
         const existing = data.assignments.some(other => other.id === row.id);
         if (existing && parsed.data.createOnly) throw new UIError('Thứ tự ca này đã có lịch. Chọn ca khác hoặc sửa lịch đã phân.');
+        if (data.attendanceRequests.some(r => r.id === row.id && r.status === 'pending')) throw new UIError('Hãy xử lý yêu cầu điều chỉnh đang chờ trước khi thay đổi ca.');
         if (data.assignments.some(other => overlapsAssignment(row, other))) throw new UIError('Ca làm bị trùng thời gian.');
         data.assignments = [...data.assignments.filter(x => x.id !== row.id), row];
         addAudit(existing ? 'shift.reassigned' : 'shift.assigned', row.id, row.name);
@@ -283,7 +320,7 @@ export function demoClient(): Client {
     } else if (collection === 'attendance-requests') {
       const request = data.attendanceRequests.find(x => x.id === id);
       if (!request || request.status !== 'pending') throw new UIError('Yêu cầu đã được xử lý.');
-      if (input.approve) addAdjustment(request.userId, request.id, request);
+      if (input.approve) addAdjustment(request.userId, request.id, request, request);
       request.status = input.approve ? 'approved' : 'rejected';
       request.decisionReason = String(input.reason);
       request.decidedAt = now();
@@ -311,13 +348,15 @@ export function demoClient(): Client {
       return device;
     },
     preparePunch: async action => async () => {
-      if (!network() || !access()) throw new UIError('Cần mạng và thiết bị được duyệt.');
+      if (!access()) throw new UIError('Thiết bị hiện tại cần được quản trị viên duyệt.', 'DEVICE_REQUIRED');
+      if (!network()) throw new UIError('Hãy kết nối mạng làm việc đã được duyệt.', 'NETWORK_REQUIRED');
       const current = work();
       if (!current.currentAssignment || current.action !== action) throw new UIError('Ca hiện tại không hỗ trợ thao tác này.');
       const shift = current.currentAssignment;
       const prior = current.records.find(r => r.assignmentId === shift.id);
       const time = now();
       const row = calculate(shift, action === 'in' ? time : prior?.checkIn ?? time, action === 'out' ? time : null, prior?.adjusted);
+      requireSeparateWorkedTime(row);
       if (action === 'in') {
         const missed = new Set(missedCheckouts(current.records, shift, time).map(r => r.id));
         data.attendance = data.attendance.map(r => missed.has(r.id) ? { ...r, missingOut: true } : r);

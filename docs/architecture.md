@@ -2,7 +2,7 @@
 
 ## Luồng xác thực
 
-Firebase Email/Password cấp ID Token. Worker xác minh JWT RS256 bằng JWKS Firebase, kiểm tra project, issuer, audience, subject và thời gian, rồi tra hồ sơ Firestore và trạng thái tài khoản tại Identity Platform. Vai trò đến từ hồ sơ do server quản lý. Rules Firestore từ chối truy cập trực tiếp từ mọi Firebase client. Worker kiểm tra quyền theo API và theo người sở hữu bản ghi vì service account chịu chính sách IAM.
+Firebase Email/Password cấp ID Token. Nhân viên đăng nhập bằng số điện thoại và mật khẩu. Ứng dụng chuyển số đã chuẩn hóa thành định danh Firebase nội bộ. Quản trị viên đăng nhập bằng email. Worker xác minh JWT RS256 bằng JWKS Firebase, kiểm tra project, issuer, audience, subject và thời gian, rồi tra hồ sơ Firestore và trạng thái tài khoản tại Identity Platform. Vai trò đến từ hồ sơ do server quản lý. Rules Firestore từ chối truy cập trực tiếp từ mọi Firebase client. Worker kiểm tra quyền theo API và theo người sở hữu bản ghi vì service account chịu chính sách IAM.
 
 Nhân viên chưa duyệt chỉ nhận màn hình đăng ký hoặc phục hồi, với thông tin phiên tối thiểu. Khi đăng ký, trình duyệt gửi FingerprintJS visitorId. Worker dùng HMAC riêng theo mục đích, tạo ID và mã bí mật trình duyệt ngẫu nhiên, xác minh passkey, ghi yêu cầu chờ duyệt và lưu khóa công khai. Duyệt yêu cầu đổi thiết bị sẽ thu hồi credential và mã liên kết cũ trong cùng giao dịch. Tín hiệu trùng giữa các tài khoản được ghi cờ để quản trị viên xác minh. Fingerprint thay đổi trong thời gian lưu yêu cầu đăng ký lại.
 
@@ -12,7 +12,9 @@ Worker xác minh loại challenge, origin, RP ID và user verification, rồi ki
 
 ## Quy tắc ca
 
-Mỗi nhân viên được phân tối đa một ca theo ngày bắt đầu. Mẫu ca có thể qua đêm. Bản phân ca lưu ảnh chụp tên, giờ và dung sai để thay đổi mẫu không sửa lịch sử. Check-in mở trước giờ bắt đầu 60 phút và đóng tại giờ kết thúc ca. Check-out có thể thực hiện đến 4 giờ sau khi ca kết thúc. Hệ thống ưu tiên ca còn mở trước khi cho phép vào ca mới. Ca hết hạn thiếu giờ được đánh dấu quên vào hoặc quên ra. Tổng giờ làm dùng các lượt đã đóng, tính theo phút. Điều chỉnh phải có lý do và được quản trị viên ghi trực tiếp hoặc phê duyệt. Dữ liệu thời điểm là ISO UTC. Ngày công theo Asia/Ho_Chi_Minh.
+Mỗi nhân viên được phân tối đa ba ca theo ngày bắt đầu. Mẫu ca có thể qua đêm. Bản phân ca lưu tên, giờ và dung sai tại lúc phân. Check-in mở trước giờ bắt đầu 60 phút và đóng tại giờ kết thúc. Check-out có thể thực hiện đến 4 giờ sau giờ kết thúc. Hệ thống ưu tiên ca còn mở. Khi ca đó đã quá giờ kết thúc và ca kế tiếp đã mở check-in, lượt vào mới ghi nhận ca trước quên ra trong cùng giao dịch.
+
+Tổng giờ dùng các lượt đã đóng và tính từ giờ muộn hơn giữa check-in và giờ bắt đầu ca. Các khoảng được tính công của cùng một người được phép chạm mốc nhưng phải tách biệt. Điều chỉnh chồng lên một lượt đã đóng hoặc thời gian đã trôi qua của ca đang mở bị từ chối. Quản trị viên có thể sửa lại khoảng giờ sau khi đối chiếu với nhân viên. Dữ liệu thời điểm là ISO UTC và ngày công theo Asia/Ho_Chi_Minh.
 
 ## Schema
 
@@ -25,13 +27,13 @@ Mỗi nhân viên được phân tối đa một ca theo ngày bắt đầu. M�
 | workplaces | main | workplaceName, address |
 | networkPolicies | workplace | networks với id, name, cidr, enabled, updatedAt |
 | shifts | UUID | name, start, end, graceMinutes |
-| shiftAssignments | UID~YYYY-MM-DD | userId, date, shiftId, name, startsAt, endsAt, graceMinutes |
-| attendance | UID~YYYY-MM-DD | userId, date, assignmentId, startsAt, endsAt, checkIn, checkOut, workedMinutes, lateMinutes, earlyMinutes, overtimeMinutes, adjusted |
+| shiftAssignments | UID~YYYY-MM-DD cho ca 1, hậu tố ~2 hoặc ~3 cho các ca sau | userId, date, slot, shiftId, name, startsAt, endsAt, graceMinutes |
+| attendance | Mã phân ca | userId, date, assignmentId, startsAt, endsAt, checkIn, checkOut, workedMinutes, lateMinutes, earlyMinutes, overtimeMinutes, adjusted |
 | deviceRequests | ID thiết bị | userId, deviceId, reason, createdAt, status, decidedAt, decisionReason |
-| attendanceRequests | UID~YYYY-MM-DD | userId, date, checkIn, checkOut, reason, status, createdAt, decidedAt, decisionReason |
+| attendanceRequests | Mã phân ca | userId, date, checkIn, checkOut, reason, status, createdAt, decidedAt, decisionReason, baseVersion |
 | auditLogs | UUID | actor, action, target, at, detail |
 
-Các truy vấn theo nhân viên và ngày sử dụng chỉ mục ghép. Một yêu cầu điều chỉnh chờ xử lý cho mỗi ca. Lịch sử quyết định được giữ trong audit. Cấu hình nơi làm việc đặt tại workplaces/main. Luồng xác minh kết nối có thể mở rộng bằng cách bổ sung bộ xác minh nội bộ ở lớp network, và các tín hiệu tương lai có thể đi vào bước xác thực trước khi ghi attendance.
+Các truy vấn theo nhân viên và ngày sử dụng chỉ mục ghép. Mỗi ca có tối đa một yêu cầu điều chỉnh đang chờ. Khi duyệt, Worker đối chiếu ca và lượt chấm hiện tại với dữ liệu lúc gửi trong cùng giao dịch ghi công. Yêu cầu cũ thiếu dữ liệu đối chiếu chỉ được duyệt khi ca chưa có lượt chấm. Lịch sử quyết định được giữ trong audit. Cấu hình nơi làm việc đặt tại workplaces/main.
 
 ## Mạng, quyền riêng tư và vận hành
 
@@ -40,5 +42,5 @@ Các truy vấn theo nhân viên và ngày sử dụng chỉ mục ghép. Một 
 - Kiểm tra IP khi mở phiên và khi chấm công. Ứng dụng không theo dõi vị trí hoặc chấm công tự động trong nền. Service worker cache asset giao diện, không cache hoặc gửi lại API chấm công.
 - Tín hiệu trình duyệt được băm và xóa bằng cron sau 90 ngày kể từ đăng ký hoặc lần chấm công gần nhất. Challenge hết hạn được dọn hằng ngày. Khi thu hồi, Worker xóa khóa công khai và mã liên kết ngay. Thiết bị tự xử lý PIN hoặc sinh trắc học của passkey. V1 không lưu mẫu sinh trắc học.
 - Audit ghi lý do điều chỉnh và thay đổi chính sách, không ghi mật khẩu, token, khóa, fingerprint hoặc IP mỗi lần chấm công. Lịch sử mạng lưu CIDR do quản trị viên cấu hình. Nhật ký từ giao diện chỉ đọc. Quản lý thời hạn lưu hồ sơ bảng công và audit theo chính sách của doanh nghiệp.
-- CORS chỉ chấp nhận origin ứng dụng. Rate limit Cloudflare chống quá tải theo IP và người dùng với bộ đếm theo điểm hiện diện. Tắt lưu request body trong dịch vụ log. Bảo vệ tài khoản quản trị bằng kiểm soát đăng nhập của nhà cung cấp danh tính và cấp IAM tối thiểu.
+- CORS chỉ chấp nhận origin ứng dụng. Rate limit Cloudflare dùng ngưỡng 600/phút theo IP trước xác thực, 90/phút theo tài khoản sau xác thực và 18 thao tác ghi/phút theo tài khoản. Các ngưỡng áp dụng theo điểm hiện diện của Cloudflare. Tắt lưu request body trong dịch vụ log. Bảo vệ tài khoản quản trị bằng kiểm soát đăng nhập của nhà cung cấp danh tính và cấp IAM tối thiểu.
 

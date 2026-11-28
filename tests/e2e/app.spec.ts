@@ -122,6 +122,35 @@ test('quản trị: xóa mạng và xem nhật ký', async ({ page }) => {
   await expect(page.getByText('Đã xóa Văn phòng chính (203.0.113.24/32).')).toBeVisible();
   await expect(page.getByText('203.0.113.24 · Chưa được cấp quyền')).toBeVisible();
 });
+test('mạng làm việc: đăng ký IPv6 hiện tại và kiểm tra từ góc nhìn nhân viên', async ({ page }) => {
+  await page.goto('/#networks');
+  await expect(page.getByText('203.0.113.24 · Văn phòng chính')).toBeVisible();
+  await page.getByRole('button', { name: 'Sửa mạng Văn phòng chính' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Lưu thay đổi' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.evaluate(() => {
+    const key = 'ws:demo:v1';
+    const data = JSON.parse(sessionStorage.getItem(key)!);
+    data.sourceIp = '2001:db8:51:2:abcd::22';
+    sessionStorage.setItem(key, JSON.stringify(data));
+  });
+  await page.reload();
+  await page.getByRole('button', { name: 'Kiểm tra kết nối' }).click();
+  await expect(page.getByText('2001:db8:51:2:abcd::22 · Chưa được cấp quyền')).toBeVisible();
+  await page.getByRole('button', { name: 'Chế độ demo' }).click();
+  await expect(page.getByText('2001:db8:51:2:abcd::22', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Chấm công ra ca' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Chế độ demo' }).click();
+  await page.goto('/#networks');
+  await page.getByRole('button', { name: 'Đăng ký IP hiện tại' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Dải dự kiến 2001:db8:51:2::/64.', { exact: false })).toBeVisible();
+  await dialog.getByLabel('Tên mạng').fill('Wi-Fi IPv6');
+  await dialog.getByRole('button', { name: 'Lưu thay đổi', exact: true }).click();
+  await expect(page.getByText('2001:db8:51:2:abcd::22 · Wi-Fi IPv6')).toBeVisible();
+  await page.getByRole('button', { name: 'Chế độ demo' }).click();
+  await expect(page.getByRole('button', { name: 'Chấm công ra ca' })).toBeEnabled();
+});
 test('nhân viên: xem tổng giờ và chọn điều chỉnh đúng ca trong cùng ngày', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Chế độ demo' }).click();

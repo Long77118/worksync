@@ -75,6 +75,7 @@ describe('Chính sách mạng', () => {
   it('dùng /32 cho IP hiện tại IPv4 và /64 cho IPv6, giữ prefix nhập tay', () => {
     expect(normalizeCidr('203.0.113.24', 64)).toBe('203.0.113.24/32');
     expect(normalizeCidr('::ffff:203.0.113.24', 64)).toBe('203.0.113.24/32');
+    expect(normalizeCidr('::ffff:203.0.113.24/120')).toBe('203.0.113.0/24');
     expect(normalizeCidr('2001:db8:51:2:abcd::22', 64)).toBe('2001:db8:51:2::/64');
     expect(normalizeCidr('2001:db8:51:2:abcd::22')).toBe('2001:db8:51:2:abcd::22/128');
     expect(normalizeCidr('2001:db8:51:2:abcd::22/56', 64)).toBe('2001:db8:51::/56');
@@ -88,10 +89,15 @@ describe('Chính sách mạng', () => {
     expect(matchNetwork('2001:db8:51:2::1', [v6])).toEqual(v6);
     expect(matchNetwork('203.0.114.5', [v4, v6])).toBeNull();
     expect(matchNetwork('203.0.113.9', [{ ...v4, enabled: false }])).toBeNull();
+    expect(matchNetwork('::ffff:203.0.113.250', [v4])).toEqual(v4);
+    expect(matchNetwork('203.0.113.24', [{ ...v4, cidr: '203.0.113.0/33' }, v4])).toEqual(v4);
   });
   it('yêu cầu địa chỉ hoặc prefix hợp lệ và Cloudflare đáng tin', () => {
     expect(() => normalizeCidr('1.2.3.4/0')).toThrow();
     expect(() => normalizeCidr('2001:db8::1/129')).toThrow();
+    expect(() => normalizeCidr('::ffff:203.0.113.24/96')).toThrow();
+    expect(() => normalizeCidr('203.000.113.24')).toThrow();
+    expect(() => normalizeCidr('127')).toThrow();
     const request = new Request('https://api.example.test/v1/session', { headers: { 'CF-Connecting-IP': '203.0.113.24' } });
     expect(sourceIp(request, { APP_ENV: 'production', API_ORIGIN: 'https://api.example.test' } as Env)).toBeNull();
     const staging = { APP_ENV: 'staging', API_ORIGIN: 'https://api.example.test', DEV_SOURCE_IP: '127.0.0.1' } as Env;
@@ -99,6 +105,19 @@ describe('Chính sách mạng', () => {
     Object.defineProperty(request, 'cf', { value: { colo: 'test' } });
     expect(sourceIp(request, staging)).toBe('203.0.113.24');
     expect(sourceIp(request, { APP_ENV: 'development', DEV_SOURCE_IP: '127.0.0.1' } as Env)).toBe('127.0.0.1');
+  });
+  it('chỉ dùng IP Cloudflare trên origin API chính xác và loại IP đại diện của Worker', () => {
+    const env = { APP_ENV: 'production', API_ORIGIN: 'https://api.example.test' } as Env;
+    function edge(headers: HeadersInit, url = env.API_ORIGIN) {
+      return Object.assign(new Request(url, { headers }), { cf: { colo: 'test' } });
+    }
+    const direct = { 'CF-Connecting-IP': '2001:db8:51:2::22', 'X-Forwarded-For': '203.0.113.24', 'X-Real-IP': '203.0.113.24' };
+    expect(sourceIp(edge(direct), env)).toBe('2001:db8:51:2::22');
+    expect(sourceIp(edge(direct, 'https://other.example.test'), env)).toBeNull();
+    expect(sourceIp(edge({ ...direct, 'CF-Worker': 'example.test' }), env)).toBeNull();
+    expect(sourceIp(edge({ 'CF-Connecting-IP': '2a06:98c0:3600:0:0:0:0:103' }), env)).toBeNull();
+    expect(sourceIp(edge({ 'CF-Connecting-IP': '240.16.0.1', 'CF-Connecting-IPv6': direct['CF-Connecting-IP'] }), env)).toBeNull();
+    expect(sourceIp(edge({ 'X-Forwarded-For': '203.0.113.24' }), env)).toBeNull();
   });
 });
 it('đóng gói Excel với ô văn bản và giờ tính theo số', () => {

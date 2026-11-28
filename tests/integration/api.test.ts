@@ -10,7 +10,7 @@ import { employeeAuthEmail } from '../../packages/shared/accounts';
 import { builtInTemplates, defaultNotificationConfig, type NotificationLog } from '../../packages/shared/notifications';
 import { runNotifications } from '../../apps/api/src/notifications';
 import { notificationSubscriptionPath, type StoredSubscription } from '../../apps/api/src/notification-push';
-import type { Action, Attendance, Shift, User } from '../../packages/types';
+import type { Action, Attendance, AttendanceRequest, Shift, User } from '../../packages/types';
 
 vi.mock('../../apps/api/src/identity', async importOriginal => {
   const identity = await importOriginal<typeof import('../../apps/api/src/identity')>();
@@ -88,7 +88,8 @@ beforeEach(async () => {
   env = { APP_ENV: 'development', WEB_ORIGIN: 'http://localhost:5173', API_ORIGIN: 'http://localhost:8787', RP_ID: 'localhost',
     FIREBASE_PROJECT_ID: 'dev-test', GOOGLE_SERVICE_EMAIL: '', GOOGLE_PRIVATE_KEY: '',
     DEVICE_HMAC_KEY: 'fixture-not-for-deployment'.repeat(2), DEV_SOURCE_IP: '203.0.113.15',
-    API_LIMIT: { limit: async () => ({ success: true }) }, SENSITIVE_LIMIT: { limit: async () => ({ success: true }) },
+    API_LIMIT: { limit: async () => ({ success: true }) }, USER_LIMIT: { limit: async () => ({ success: true }) },
+    SENSITIVE_LIMIT: { limit: async () => ({ success: true }) },
   };
   const key = await digest('b2xk');
   const device: Device = { id: 'dev', userId: 'emp', label: 'Điện thoại', state: 'active', createdAt: now,
@@ -127,10 +128,30 @@ async function makeChallenge(action: Action = 'in') {
 }
 const finish = (challengeId: string) => api('/employee/punch/finish', { data: { challengeId, response: assertion } });
 describe('Xác thực và phân quyền API', () => {
+  it('kiểm tra cấu hình staging và production tại health', async () => {
+    const configured: Env = { ...env, APP_ENV: 'staging', WEB_ORIGIN: 'https://worksync.example.test',
+      API_ORIGIN: 'https://api.example.test', RP_ID: 'worksync.example.test', FIREBASE_PROJECT_ID: 'worksync-stage',
+      GOOGLE_SERVICE_EMAIL: 'worker@example.test', GOOGLE_PRIVATE_KEY: 'fixture' };
+    expect((await app.request('/health', {}, configured)).status).toBe(200);
+    expect((await app.request('/health', {}, { ...configured, RP_ID: 'other.example.test' })).status).toBe(503);
+    expect((await app.request('/health', {}, { ...configured, APP_ENV: 'production', FIREBASE_PROJECT_ID: 'replace-project-id' })).status).toBe(503);
+    expect((await app.request('/health', {}, { ...configured, APP_ENV: 'production', GOOGLE_PRIVATE_KEY: '' })).status).toBe(503);
+  });
+  it('giới hạn theo tài khoản đã xác thực và dùng IP chung cho lớp bảo vệ trước xác thực', async () => {
+    const edge = vi.spyOn(env.API_LIMIT, 'limit');
+    const user = vi.spyOn(env.USER_LIMIT, 'limit').mockImplementation(async ({ key }) => ({ success: key !== 'emp' }));
+    expect((await api('/session')).status).toBe(429);
+    expect((await api('/session', { as: 'adm' })).status).toBe(200);
+    expect(edge.mock.calls).toEqual([[{ key: '203.0.113.15' }], [{ key: '203.0.113.15' }]]);
+    expect(user.mock.calls).toEqual([[{ key: 'emp' }], [{ key: 'adm' }]]);
+    edge.mockResolvedValueOnce({ success: false });
+    expect((await api('/session', { as: 'adm' })).status).toBe(429);
+    expect(user).toHaveBeenCalledTimes(2);
+  });
   it('cho phép đọc phiên và trạng thái ca của thiết bị được duyệt', async () => {
     const response = await api('/session');
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ deviceAccess: true, networkAllowed: true });
+    expect(await response.json()).toMatchObject({ deviceAccess: true, networkAllowed: true, sourceIp: '203.0.113.15' });
     expect((await api('/employee/home')).status).toBe(200);
   });
   it('từ chối token sai định dạng khi dùng bộ xác thực thật', async () => {
@@ -149,7 +170,9 @@ describe('Xác thực và phân quyền API', () => {
     for (const state of ['pending', 'revoked']) {
       db.data.set('devices/dev', { ...original, state });
       const session = await api('/session');
-      expect(await session.json()).toMatchObject({ deviceAccess: false });
+      const result = await session.json();
+      expect(result).toMatchObject({ deviceAccess: false });
+      expect(result).not.toHaveProperty('sourceIp');
       expect((await api('/employee/history?from=' + day + '&to=' + day)).status).toBe(403);
     }
   });
@@ -269,6 +292,33 @@ describe('Đăng ký IP hiện tại', () => {
     const response = await api('/admin/networks', { as: 'adm', data: { name: 'IP cố định', enabled: true, cidr: '2001:db8:51:2::22' } });
     expect(response.status).toBe(201);
     expect(await response.json()).toMatchObject({ network: { cidr: '2001:db8:51:2::22/128' } });
+  });
+  it('không vô tình đăng ký dải mới khi đổi mạng sau khi đã xem trước', async () => {
+    const data = { name: 'IPv6 điểm làm việc', enabled: true, cidr: '', expectedCidr: '2001:db8:51:2::/64' };
+    env.DEV_SOURCE_IP = '2001:db8:51:3::22';
+    expect((await api('/admin/networks', { as: 'adm', data })).status).toBe(409);
+    expect(await db.get('networkPolicies/workplace')).toMatchObject({ networks: [{ id: 'office' }] });
+    env.DEV_SOURCE_IP = '2001:db8:51:2:abcd::66';
+    expect((await api('/admin/networks', { as: 'adm', data })).status).toBe(201);
+  });
+  it('chỉ cho phép IPv6 cùng /64 và áp dụng chính sách mới cả khi challenge đã được cấp', async () => {
+    env.DEV_SOURCE_IP = '2001:db8:51:2:abcd::22';
+    const add = await api('/admin/networks', { as: 'adm', data: { name: 'IPv6 văn phòng', enabled: true, cidr: '' } });
+    expect(add.status).toBe(201);
+    const { network } = await add.json() as { network: { id: string; cidr: string } };
+    env.DEV_SOURCE_IP = '2001:db8:51:2:1234::66';
+    expect(await (await api('/admin/network/test', { as: 'adm' })).json())
+      .toMatchObject({ ip: env.DEV_SOURCE_IP, match: { id: network.id } });
+    const key = await makeChallenge();
+    env.DEV_SOURCE_IP = '2001:db8:51:3::66';
+    expect(await (await api('/session')).json()).toMatchObject({ sourceIp: env.DEV_SOURCE_IP, networkAllowed: false });
+    expect(await (await finish(key)).json()).toMatchObject({ error: { code: 'NETWORK_REQUIRED' } });
+    env.DEV_SOURCE_IP = '2001:db8:51:2:1234::66';
+    expect((await api('/admin/networks/' + network.id, { as: 'adm', method: 'PUT',
+      data: { name: 'IPv6 văn phòng', cidr: network.cidr, enabled: false } })).status).toBe(200);
+    expect((await finish(key)).status).toBe(403);
+    expect(await db.query('attendance')).toHaveLength(0);
+    expect(await db.get('authChallenges/' + key)).not.toHaveProperty('usedAt');
   });
 });
 describe('Thông báo nhắc chấm công', () => {
@@ -486,6 +536,9 @@ describe('Chấm công nhiều ca', () => {
     expect(await direct.json()).toMatchObject({ id: afternoonKey, workedMinutes: 210, adjusted: true });
     expect(await db.get('attendance/' + assignment.id)).toBeNull();
     const decision = { as: 'adm', data: { approve: true, reason: 'Đã đối chiếu giờ làm.' } } as const;
+    expect((await api('/admin/attendance-requests/' + afternoonKey, decision)).status).toBe(409);
+    expect((await api('/admin/attendance-requests/' + afternoonKey, { as: 'adm', data: { ...decision.data, approve: false } })).status).toBe(200);
+    expect((await api('/employee/adjustments', { data: draft })).status).toBe(201);
     expect((await api('/admin/attendance-requests/' + afternoonKey, decision)).status).toBe(200);
     expect(await db.get('attendance/' + afternoonKey)).toMatchObject({ checkOut: draft.checkOut, workedMinutes: 240 });
     const { slot, ...legacy } = assignmentFor(morning, employee.id, day);
@@ -496,6 +549,80 @@ describe('Chấm công nhiều ca', () => {
     expect(await db.get('shiftAssignments/' + legacy.id)).not.toHaveProperty('slot');
     const history = await api('/employee/history?from=' + day + '&to=' + day);
     expect(await history.json()).toMatchObject({ assignments: [{ id: legacy.id, slot: 1 }, { id: afternoonKey, slot: 2 }] });
+  });
+  it('giữ giờ ra đã chấm sau khi gửi yêu cầu, cả với dữ liệu đang chờ kiểu cũ', async () => {
+    await punchAt('in', '08:15');
+    const draft = { assignmentId: assignment.id, checkIn: instant(day, '08:00'), checkOut: null, reason: 'Sửa giờ vào buổi sáng.' };
+    expect((await api('/employee/adjustments', { data: draft })).status).toBe(201);
+    const { baseVersion, ...legacy } = (await db.get<AttendanceRequest>('attendanceRequests/' + assignment.id))!;
+    expect(baseVersion).toBeDefined();
+    const recorded = await punchAt('out', '12:00');
+    const review = () => api('/admin/attendance-requests/' + assignment.id, { as: 'adm',
+      data: { approve: true, reason: 'Xem lại giờ công.' } });
+    expect((await review()).status).toBe(409);
+    db.data.set('attendanceRequests/' + assignment.id, legacy);
+    expect((await review()).status).toBe(409);
+    expect(await db.get('attendance/' + assignment.id)).toEqual(recorded);
+    expect(await db.get('attendanceRequests/' + assignment.id)).toMatchObject({ status: 'pending' });
+  });
+  it('giữ lịch khi có yêu cầu chờ và còn duyệt được ca cũ chưa có lượt chấm', async () => {
+    const draft = { assignmentId: assignment.id, checkIn: instant(day, '08:00'), checkOut: instant(day, '10:00'), reason: 'Thiếu cả hai lượt.' };
+    expect((await api('/employee/adjustments', { data: draft })).status).toBe(201);
+    expect((await api('/admin/assignments/' + assignment.id, { as: 'adm', method: 'DELETE' })).status).toBe(409);
+    expect((await assign(morning.id)).status).toBe(409);
+    db.data.set('attendanceRequests/' + assignment.id, { ...draft, id: assignment.id, userId: employee.id, date: day, createdAt: now, status: 'pending' });
+    expect((await api('/admin/attendance-requests/' + assignment.id, { as: 'adm',
+      data: { approve: true, reason: 'Đối chiếu bảng công.' } })).status).toBe(200);
+    expect(await db.get('attendance/' + assignment.id)).toMatchObject({ checkOut: draft.checkOut, workedMinutes: 120 });
+  });
+  it('chặn điều chỉnh chồng giờ trong ngày, kể cả khi ghi đồng thời', async () => {
+    clock('20:00');
+    const direct = (assignmentId: string, checkIn: string, checkOut: string) =>
+      api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: { assignmentId,
+        checkIn: instant(day, checkIn), checkOut: instant(day, checkOut), reason: 'Chốt lại giờ làm.' } });
+    const results = await Promise.all([direct(assignment.id, '08:00', '15:00'), direct(afternoonKey, '14:00', '18:00')]);
+    expect(results.map(result => result.status).sort()).toEqual([200, 409]);
+    expect(await db.query('attendance')).toHaveLength(1);
+    expect((await direct(assignment.id, '08:00', '14:00')).status).toBe(200);
+    expect((await direct(afternoonKey, '13:55', '18:00')).status).toBe(200);
+  });
+  it('kiểm tra giao nhau qua nửa đêm khi duyệt yêu cầu', async () => {
+    expect((await assign(night.id, 3)).status).toBe(201);
+    expect((await assign(morning.id, 1, tomorrow)).status).toBe(201);
+    const nightKey = assignmentKey(employee.id, day, 3);
+    const nextKey = assignmentKey(employee.id, tomorrow);
+    await punchAt('in', '22:00');
+    const next = await punchAt('in', '07:00', tomorrow);
+    expect(next.id).toBe(nextKey);
+    await punchAt('out', '12:00', tomorrow);
+    const draft = { assignmentId: nightKey, checkIn: instant(day, '22:00'), checkOut: instant(tomorrow, '09:00'), reason: 'Bổ sung giờ ra ca đêm.' };
+    expect((await api('/employee/adjustments', { data: draft })).status).toBe(201);
+    const review = await api('/admin/attendance-requests/' + nightKey, { as: 'adm',
+      data: { approve: true, reason: 'Xem lại giờ công.' } });
+    expect(review.status).toBe(409);
+    expect(await review.json()).toMatchObject({ error: { message: expect.stringContaining('trùng với ca khác') } });
+    expect(await db.get('attendance/' + nightKey)).toMatchObject({ checkOut: null, missingOut: true });
+  });
+  it('chặn điều chỉnh chồng lên ca đang làm để nhân viên vẫn có thể chấm ra', async () => {
+    await punchAt('in', '14:00');
+    clock('15:00');
+    const newRow = { assignmentId: assignment.id, checkIn: instant(day, '08:00'), checkOut: instant(day, '15:00'), reason: 'Đã xác nhận giờ làm.' };
+    const response = await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: newRow });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { message: expect.stringContaining('ca đang mở') } });
+    expect(await punchAt('out', '18:00')).toMatchObject({ id: afternoonKey, workedMinutes: 240 });
+  });
+  it('không tạo giờ trùng khi một ca cũ mở được chấm ra sau bản ghi điều chỉnh đã đóng', async () => {
+    await punchAt('in', '08:00');
+    clock('15:00');
+    const newRow = { assignmentId: afternoonKey, checkIn: instant(day, '14:00'), checkOut: instant(day, '15:00'), reason: 'Đã xác nhận giờ làm.' };
+    expect((await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: newRow })).status).toBe(200);
+    const prior = await db.get<Attendance>('attendance/' + assignment.id);
+    db.data.set('attendance/' + assignment.id, { ...prior, checkOut: null });
+    // Simulate a legacy open row past its normal supersession point, with only its stored interval relevant.
+    db.data.delete('shiftAssignments/' + afternoonKey);
+    expect((await finish(await makeChallenge('out'))).status).toBe(409);
+    expect(await db.get('attendance/' + assignment.id)).toMatchObject({ checkOut: null });
   });
   it('chấm vào ca đêm thứ ba và ra vào sáng hôm sau bằng cùng mã ca', async () => {
     expect((await assign(night.id, 3)).status).toBe(201);
@@ -522,7 +649,9 @@ describe('Chấm công và đổi thiết bị', () => {
   });
   it('từ chối ngoài whitelist dù trình duyệt đã được duyệt', async () => {
     env.DEV_SOURCE_IP = '203.0.114.15';
-    expect((await api('/employee/punch/options', { data: { action: 'in' } })).status).toBe(403);
+    const denied = await api('/employee/punch/options', { data: { action: 'in' } });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ error: { code: 'NETWORK_REQUIRED' } });
   });
   it('từ chối IP đã đổi sau khi cấp challenge', async () => {
     const key = await makeChallenge();

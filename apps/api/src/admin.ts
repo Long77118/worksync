@@ -3,9 +3,9 @@ import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, Settings, Shift, User,
 } from '../../../packages/types';
 import { employeeAuthEmail } from '../../../packages/shared/accounts';
-import { assignmentFor, assignmentKey, assignmentSlots, calculate, dayOffset, instant, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
+import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentSlots, calculate, dayOffset, instant, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
 import type { adjustmentForm, assignmentForm, decisionForm, employeeForm, employeeUpdate, networkForm, shiftForm } from '../../../packages/validation';
-import { audit, currentActor, datedWork, defaultSettings, settingsPath } from './records';
+import { audit, currentActor, datedWork, defaultSettings, requireSeparateWorkedTime, settingsPath } from './records';
 import { changeAccount, createAccount, lookupAccount, type Actor } from './identity';
 import { deviceRequestPath, deviceView, retire } from './device';
 import { matchNetwork, NETWORK_PATH, networkPolicy, normalizeCidr } from './network';
@@ -232,6 +232,9 @@ export async function saveNetwork(db: Database, actor: Actor, input: z.infer<typ
   const cidr = input.cidr
     ? normalizeCidr(input.cidr)
     : normalizeCidr(must(source, 'Không nhận được IP từ Cloudflare.'), 64);
+  if (input.expectedCidr && input.expectedCidr !== cidr) {
+    throw conflict('Kết nối đã đổi sang dải IP khác. Hãy đóng hộp thoại và kiểm tra lại kết nối trước khi đăng ký.');
+  }
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
     const networks = await networkPolicy(tx);
@@ -282,15 +285,17 @@ export function assignShift(db: Database, actor: Actor, input: z.infer<typeof as
     const key = assignmentKey(input.userId, input.date, input.slot);
     const nearby = [-1, 0, 1].flatMap(offset => assignmentSlots.map(slot =>
       assignmentPath(assignmentKey(input.userId, dayOffset(input.date, offset), slot))));
-    const [user, shift, schedule, row] = await Promise.all([
+    const [user, shift, schedule, row, request] = await Promise.all([
       tx.get<User>(userPath(input.userId)), tx.get<Shift>(shiftPath(input.shiftId)),
       tx.getMany<Assignment>(nearby), tx.get<Attendance>('attendance/' + key),
+      tx.get<AttendanceRequest>(requestPath(key)),
     ]);
     if (user?.role !== 'employee' || !user.enabled) throw conflict('Chỉ phân ca cho nhân viên đang hoạt động.');
     const assignment = assignmentFor(must(shift), input.userId, input.date, input.slot);
     if (row) throw conflict('Ca đã có bản ghi chấm công.');
     const existing = schedule.some(other => other?.id === key);
     if (existing && input.createOnly) throw conflict('Thứ tự ca này đã có lịch. Chọn ca khác hoặc sửa lịch đã phân.');
+    if (request?.status === 'pending') throw conflict('Hãy xử lý yêu cầu điều chỉnh đang chờ trước khi thay đổi ca.');
     if (schedule.some(other => other && overlapsAssignment(assignment, other))) throw conflict('Ca làm bị trùng thời gian.');
     tx.set(assignmentPath(key), assignment, !existing);
     audit(tx, actor.user.id, existing ? 'shift.reassigned' : 'shift.assigned', assignment.id, assignment.name);
@@ -302,23 +307,33 @@ export function removeAssignment(db: Database, actor: Actor, key: string) {
     await currentActor(tx, actor, true);
     must(await tx.get<Assignment>(assignmentPath(key)));
     if (await tx.get<Attendance>('attendance/' + key)) throw conflict('Ca đã có bản ghi chấm công.');
+    if ((await tx.get<AttendanceRequest>(requestPath(key)))?.status === 'pending') {
+      throw conflict('Hãy xử lý yêu cầu điều chỉnh đang chờ trước khi xóa ca.');
+    }
     tx.delete('shiftAssignments/' + key);
     audit(tx, actor.user.id, 'shift.unassigned', key);
     return { ok: true };
   });
 }
 
-async function adjusted(tx: Transaction, uid: string, assignmentId: string, input: Pick<Attendance, 'checkIn' | 'checkOut'>) {
-  const assignment = await tx.get<Assignment>(assignmentPath(assignmentId));
+async function adjusted(tx: Transaction, uid: string, assignmentId: string, input: Pick<Attendance, 'checkIn' | 'checkOut'>, request?: AttendanceRequest) {
+  const [assignment, prior] = await Promise.all([
+    tx.get<Assignment>(assignmentPath(assignmentId)), tx.get<Attendance>('attendance/' + assignmentId),
+  ]);
   if (!assignment || assignment.userId !== uid) throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy ca được phân cho nhân viên này.');
-  if (!requestedTimesFit(assignment, input.checkIn, input.checkOut, iso())) throw conflict('Giờ điều chỉnh nằm ngoài ca hoặc ở tương lai.');
-  return calculate(assignment, input.checkIn, input.checkOut, true);
+  if (request && !adjustmentIsCurrent(request.baseVersion, assignment, prior)) {
+    throw conflict('Bảng công đã thay đổi hoặc yêu cầu cũ thiếu dữ liệu đối chiếu. Hãy xem bảng công trước khi từ chối hoặc ghi điều chỉnh mới.');
+  }
+  const now = iso();
+  if (!requestedTimesFit(assignment, input.checkIn, input.checkOut, now)) throw conflict('Giờ điều chỉnh nằm ngoài ca hoặc ở tương lai.');
+  const row = calculate(assignment, input.checkIn, input.checkOut, true);
+  await requireSeparateWorkedTime(tx, row, now);
+  return { row, prior };
 }
 export function directAdjust(db: Database, actor: Actor, uid: string, input: z.infer<typeof adjustmentForm>) {
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
-    const row = await adjusted(tx, uid, input.assignmentId, input);
-    const prior = await tx.get<Attendance>('attendance/' + row.id);
+    const { row, prior } = await adjusted(tx, uid, input.assignmentId, input);
     tx.set('attendance/' + row.id, row);
     adjustmentAudit(tx, actor.user.id, row, prior, input.reason);
     return row;
@@ -334,10 +349,9 @@ export function reviewAdjustment(db: Database, actor: Actor, id: string, input: 
     const request = must(await tx.get<AttendanceRequest>(requestPath(id)));
     if (request.status !== 'pending') throw conflict('Yêu cầu đã được xử lý.');
     if (input.approve) {
-      const row = await adjusted(tx, request.userId, request.id, request);
-      const previous = await tx.get<Attendance>('attendance/' + row.id);
+      const { row, prior } = await adjusted(tx, request.userId, request.id, request, request);
       tx.set('attendance/' + row.id, row);
-      adjustmentAudit(tx, actor.user.id, row, previous, input.reason);
+      adjustmentAudit(tx, actor.user.id, row, prior, input.reason);
     }
     const result = { ...request, status: input.approve ? 'approved' : 'rejected', decidedAt: iso(), decisionReason: input.reason };
     tx.set(requestPath(id), result);
