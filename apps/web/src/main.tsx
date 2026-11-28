@@ -239,7 +239,7 @@ function App() {
           <div key={active} className="page-stack">
             {admin && active !== 'profile' ? data ? <AdminPage page={active} client={client} data={data} session={session}
               navigate={navigate} open={setModal} notify={notify} range={range ?? rangeFor(session.now)} setRange={setRange} loading={loading} /> : !error && <Loading />
-              : <EmployeePage page={active} client={client} session={session} home={home} online={online} navigate={navigate} refresh={refresh}
+              : <EmployeePage page={active} client={client} session={session} home={home} online={online} navigate={navigate} refresh={refresh} refreshing={loading}
                 open={setModal} notify={notify} theme={theme} setTheme={setTheme} />}
           </div>
         </main>

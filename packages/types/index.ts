@@ -46,7 +46,7 @@ export interface Settings { workplaceName: string; address: string }
 export interface Session {
   user: User; now: string; device: DeviceView | null; deviceAccess: boolean;
   networkAllowed: boolean; networkName: string | null; workplaceName: string;
-  sourceIp?: string | null;
+  sourceIp: string | null;
   deviceIssue?: 'fingerprint_changed' | 'device_required';
 }
 export interface EmployeeHome {

@@ -13,7 +13,7 @@ import { asText, Avatar, Badge, dd, Empty, hm, Loading, longDate, type ModalCont
 export const employeeTitle: Record<string, string> = { home: 'Chấm công', history: 'Lịch sử', myDevice: 'Thiết bị', profile: 'Hồ sơ' };
 interface Props {
   page: string; client: Client; session: Session; home: EmployeeHome | null; online: boolean;
-  refresh(): void; navigate(page: string): void; open(content: ModalContent): void; notify(message: string, error?: boolean): void;
+  refresh(): void; refreshing: boolean; navigate(page: string): void; open(content: ModalContent): void; notify(message: string, error?: boolean): void;
   theme: string; setTheme(theme: string): void;
 }
 function useServerClock(server: string) {
@@ -30,7 +30,7 @@ function useServerClock(server: string) {
 function shiftHours(shift: Assignment) {
   return hm(shift.startsAt) + ' – ' + hm(shift.endsAt) + (workDate(shift.startsAt) !== workDate(shift.endsAt) ? ' hôm sau' : '');
 }
-function Home({ client, session, home, online, navigate, refresh, open }: Props) {
+function Home({ client, session, home, online, navigate, refresh, refreshing, open }: Props) {
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<(() => Promise<Attendance>)>();
   const [recorded, setRecorded] = useState<{ row: Attendance; snapshot: EmployeeHome }>();
@@ -110,8 +110,10 @@ function Home({ client, session, home, online, navigate, refresh, open }: Props)
           {action && !blocked && !client.demo && <p className="ticket-helper">{confirmation ? 'Bấm xác minh để ghi giờ cho ca này.' : 'WorkSync sẽ yêu cầu xác minh bằng passkey.'}</p>}
           {blocked && <div className="attendance-connection" role="status"><Wifi size={19} aria-hidden="true" /><div>
             <p>{!online ? 'Mất Internet. WorkSync chưa thể xác thực chấm công.' : 'Thiết bị chưa kết nối mạng làm việc được phép.'}</p>
-            {online && session.sourceIp && <p>IP hiện tại <code>{session.sourceIp}</code></p>}
-            <button className="link-button" type="button" onClick={refresh} disabled={!online}>Kiểm tra lại kết nối</button>
+            {online && session.sourceIp && <p>IP hiện tại <code>{session.sourceIp}</code>. Bạn có thể gửi IP này cho quản trị viên.</p>}
+            <button className="link-button" type="button" onClick={refresh} disabled={!online || refreshing}>
+              {refreshing ? 'Đang kiểm tra…' : 'Kiểm tra lại kết nối'}
+            </button>
           </div></div>}
           {error && <p className="form-error" role="alert">{error}</p>}
         </section>

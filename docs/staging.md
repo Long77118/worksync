@@ -10,7 +10,7 @@ Môi trường staging dùng một Firebase project thử, một Cloudflare Work
 
 ```sh
 npx firebase-tools login
-npx firebase-tools deploy --only firestore:rules,firestore:indexes --project YOUR_STAGING_PROJECT
+npx firebase-tools deploy --only auth,firestore:rules,firestore:indexes --project YOUR_STAGING_PROJECT
 npm run admin:init -- YOUR_STAGING_PROJECT YOUR_ADMIN_EMAIL "Quản trị WorkSync"
 ```
 
@@ -22,13 +22,13 @@ npm run admin:init -- YOUR_STAGING_PROJECT YOUR_ADMIN_EMAIL "Quản trị WorkSy
 
 ```sh
 npx wrangler login
-npx wrangler pages project create YOUR_PAGES_PROJECT --production-branch staging
+npx wrangler pages project create YOUR_PAGES_PROJECT --production-branch staging --force
 npx wrangler secret put GOOGLE_SERVICE_EMAIL --config apps/api/wrangler.toml --env staging
 npx wrangler secret put GOOGLE_PRIVATE_KEY --config apps/api/wrangler.toml --env staging
 npx wrangler secret put DEVICE_HMAC_KEY --config apps/api/wrangler.toml --env staging
 ```
 
-Private key được nhập vào prompt Wrangler. Với môi trường CI, tạo API token riêng cho Cloudflare Account dùng thử với quyền **Workers Scripts Edit** và **Cloudflare Pages Edit**. Lưu token trong repository secret `CLOUDFLARE_STAGING_TOKEN`.
+Private key được nhập vào prompt Wrangler. Với môi trường CI, tạo API token riêng cho Cloudflare Account dùng thử với quyền **Workers Scripts Edit** và **Cloudflare Pages Edit**. Chọn **Start from scratch → Start with an Account policy**, chọn đúng Cloudflare account và tìm hai nhóm quyền ở chế độ **Write** hoặc **Edit**. Lưu token trong repository secret `CLOUDFLARE_STAGING_TOKEN`.
 
 ## GitHub Actions
 
@@ -51,7 +51,7 @@ Chạy workflow **Deploy staging** trên nhánh `staging` lần đầu. Các l�
 ## Kiểm tra trên điện thoại
 
 1. Mở URL Pages trên Safari hoặc Chrome. Dùng quản trị viên để tạo tài khoản thử và phân ca cho ngày hiện tại.
-2. Trên mạng Wi-Fi sẽ dùng để thử, chọn **Mạng làm việc → Đăng ký IP hiện tại** từ máy hoặc điện thoại quản trị. Thiết bị nhân viên phải dùng một IP khớp danh sách cho phép. Nếu mạng có IPv6, dùng chức năng kiểm tra kết nối để xác nhận IP phía Cloudflare.
+2. Trên đúng kết nối sẽ dùng để thử, đăng nhập quản trị và chọn **Mạng làm việc → Kiểm tra kết nối**. **Đăng ký IP hiện tại** dựa trên IP công cộng và dùng IPv4 /32 hoặc IPv6 /64. Nếu đổi mạng giữa lúc xem trước và lúc lưu, ứng dụng yêu cầu kiểm tra lại. Khi nhân viên thấy **Mạng chưa xác minh**, đối chiếu **IP hiện tại** với danh sách mạng và bấm **Kiểm tra lại kết nối**. Bước nghiệm thu trên Wi-Fi và dữ liệu di động được mô tả trong [hướng dẫn triển khai](deployment.md).
 3. Đăng nhập tài khoản nhân viên trên điện thoại, tạo passkey rồi duyệt yêu cầu bằng quản trị viên. Thử vào ca, ra ca, tải lại để kiểm tra trạng thái và chuyển sang mạng khác để kiểm tra hành vi từ chối khi IP ngoài danh sách.
 4. Sửa code, commit và push lên `staging`. Đợi GitHub Actions xanh rồi tải lại URL Pages hiện tại. Giữ nguyên URL trong suốt quá trình thử passkey.
 

@@ -151,7 +151,7 @@ describe('Xác thực và phân quyền API', () => {
   it('cho phép đọc phiên và trạng thái ca của thiết bị được duyệt', async () => {
     const response = await api('/session');
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ deviceAccess: true, networkAllowed: true, sourceIp: '203.0.113.15' });
+    expect(await response.json()).toMatchObject({ deviceAccess: true, networkAllowed: true, sourceIp: env.DEV_SOURCE_IP });
     expect((await api('/employee/home')).status).toBe(200);
   });
   it('từ chối token sai định dạng khi dùng bộ xác thực thật', async () => {
@@ -171,8 +171,7 @@ describe('Xác thực và phân quyền API', () => {
       db.data.set('devices/dev', { ...original, state });
       const session = await api('/session');
       const result = await session.json();
-      expect(result).toMatchObject({ deviceAccess: false });
-      expect(result).not.toHaveProperty('sourceIp');
+      expect(result).toMatchObject({ deviceAccess: false, sourceIp: null });
       expect((await api('/employee/history?from=' + day + '&to=' + day)).status).toBe(403);
     }
   });

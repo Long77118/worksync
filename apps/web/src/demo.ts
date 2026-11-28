@@ -165,11 +165,13 @@ export function demoClient(): Client {
     const path = new URL(url, 'https://example.test');
     const input = (values ?? {}) as Record<string, unknown>;
     if (path.pathname === '/session') {
+      const deviceAccess = role === 'admin' || Boolean(access());
+      const currentNetwork = network();
       const session: Session = { user: user(), now: now(), device: role === 'employee'
         ? access() ?? data.devices.find(d => d.userId === user().id) ?? null : null,
-        deviceAccess: role === 'admin' || Boolean(access()), networkAllowed: Boolean(network()),
-        networkName: network()?.name ?? null, workplaceName: data.settings.workplaceName,
-        sourceIp: role === 'admin' || access() ? data.sourceIp : undefined };
+        deviceAccess, networkAllowed: Boolean(currentNetwork),
+        networkName: currentNetwork?.name ?? null, workplaceName: data.settings.workplaceName,
+        sourceIp: deviceAccess ? data.sourceIp : null };
       return session as T;
     }
     if (role === 'employee' && !user().enabled) throw new UIError('Tài khoản đang bị vô hiệu hóa.');

@@ -64,9 +64,14 @@ export class Firestore implements Database {
       body: JSON.stringify(data),
     });
     if (!result.ok) {
-      const detail = await result.json().catch(() => ({})) as { error?: { status?: string } };
-      if (['ABORTED', 'ALREADY_EXISTS'].includes(detail.error?.status ?? '')) throw new Retryable();
-      throw new AppError(503, 'DATABASE', 'Không thể truy cập dữ liệu lúc này.');
+      type ErrorPayload = { error?: { status?: string } };
+      const payload = await result.json().catch(() => ({})) as ErrorPayload | ErrorPayload[];
+      const upstreamStatus = (Array.isArray(payload) ? payload[0] : payload)?.error?.status ?? '';
+      if (['ABORTED', 'ALREADY_EXISTS'].includes(upstreamStatus)) throw new Retryable();
+      const code = this.env.APP_ENV === 'staging'
+        ? ['DATABASE', route.slice(1).toUpperCase(), result.status, /^[A-Z_]+$/.test(upstreamStatus) ? upstreamStatus : null].filter(Boolean).join('_')
+        : 'DATABASE';
+      throw new AppError(503, code, 'Không thể truy cập dữ liệu lúc này.');
     }
     return result.json() as Promise<T>;
   }

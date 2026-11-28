@@ -109,8 +109,8 @@ function Networks({ client, data, open, notify }: Props) {
   const currentCidr = current.ip && canonicalCidr(current.ip, 64);
   const change = (network?: Network, useCurrent = false) => open({
     title: network ? 'Chỉnh sửa mạng' : useCurrent ? 'Đăng ký mạng hiện tại' : 'Thêm mạng làm việc',
-    note: useCurrent ? 'Dải dự kiến ' + currentCidr + '. Máy chủ kiểm tra lại IP qua Cloudflare khi lưu.'
-      : 'Nhập IPv4, IPv6 hoặc một dải CIDR. Nếu mạng có cả IPv4 và IPv6, hãy kiểm tra và thêm từng dải.',
+    note: useCurrent ? 'Dải dự kiến ' + currentCidr + '. Hãy dùng kết nối bạn muốn cho phép. Máy chủ kiểm tra lại IP qua Cloudflare khi lưu.'
+      : 'Nhập IPv4, IPv6 công cộng hoặc một dải CIDR. Nếu mạng có cả IPv4 và IPv6, hãy kiểm tra và thêm từng dải.',
     fields: [textField('name', 'Tên mạng', network?.name),
       ...(!useCurrent ? [textField('cidr', 'IP hoặc CIDR', network?.cidr)] : []),
       { name: 'enabled', label: 'Cho phép chấm công từ mạng này', type: 'checkbox', value: network?.enabled ?? true }],
