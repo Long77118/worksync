@@ -22,6 +22,7 @@ const baseCredential = {
 export const enrollFinish = z.object({
   challengeId: id, response: z.object({
     ...baseCredential,
+    authenticatorAttachment: z.literal('platform').optional(),
     response: z.object({
       clientDataJSON: encoded, attestationObject: encoded,
       transports: z.array(z.enum(['ble', 'cable', 'hybrid', 'internal', 'nfc', 'smart-card', 'usb'])).max(8).optional(),

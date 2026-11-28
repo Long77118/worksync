@@ -272,6 +272,19 @@ describe('Chấm công nhiều ca', () => {
   });
 });
 describe('Chấm công và đổi thiết bị', () => {
+  it('từ chối đăng ký passkey cross-platform mà vẫn cho phép platform dùng challenge', async () => {
+    const options = await api('/device/register/options', { data: { label: 'Điện thoại mới', reason: 'Đổi sang thiết bị mới.', fingerprint } });
+    expect(options.status).toBe(200);
+    const { challengeId } = await options.json() as { challengeId: string };
+    const registration = { ...webauthn, response: { clientDataJSON: 'YQ', attestationObject: 'Yg' } };
+    const finishRegistration = (authenticatorAttachment: string) => api('/device/register/finish', {
+      data: { challengeId, response: { ...registration, authenticatorAttachment } },
+    });
+    expect((await finishRegistration('cross-platform')).status).toBe(400);
+    expect(await db.query('deviceRequests')).toHaveLength(0);
+    expect(await db.get('authChallenges/' + challengeId)).not.toHaveProperty('usedAt');
+    expect((await finishRegistration('platform')).status).toBe(201);
+  });
   it('từ chối ngoài whitelist dù trình duyệt đã được duyệt', async () => {
     env.DEV_SOURCE_IP = '203.0.114.15';
     expect((await api('/employee/punch/options', { data: { action: 'in' } })).status).toBe(403);
