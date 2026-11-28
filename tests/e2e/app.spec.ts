@@ -226,6 +226,26 @@ test('quản trị: bảng công phân trang và chỉ áp dụng một kỳ l�
   await expect(page.getByLabel('Tháng', { exact: true })).toHaveValue('');
   await expect(page.getByText('Trang 1/', { exact: false })).toBeVisible();
 });
+test('quản trị: sửa và xóa giờ trong màn hình Chấm công', async ({ page }) => {
+  await page.goto('/#attendance');
+  await page.getByLabel('Ngày', { exact: true }).fill('2026-11-26');
+  const shift = page.getByRole('row').filter({ hasText: 'Nguyễn Hà Linh' }).filter({ hasText: 'Ca sáng' });
+  await shift.getByRole('button', { name: 'Sửa giờ' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Giờ vào ca (giờ Việt Nam)').fill('2026-11-26T08:12');
+  await dialog.getByLabel('Lý do').fill('Sửa giờ theo xác nhận.');
+  await dialog.getByRole('button', { name: 'Ghi điều chỉnh' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(shift.getByText('08:12', { exact: true })).toBeVisible();
+  await shift.getByRole('button', { name: 'Xóa bản ghi' }).click();
+  await dialog.getByRole('button', { name: 'Hủy' }).click();
+  await expect(shift.getByText('08:12', { exact: true })).toBeVisible();
+  await shift.getByRole('button', { name: 'Xóa bản ghi' }).click();
+  await dialog.getByLabel('Lý do').fill('Xóa lượt ghi trùng.');
+  await dialog.getByRole('button', { name: 'Xóa bản ghi' }).click();
+  await expect(shift.getByRole('button', { name: 'Ghi giờ' })).toBeVisible();
+  await expect(shift.getByRole('button', { name: 'Xóa bản ghi' })).toHaveCount(0);
+});
 test('bản demo tải font và khóa lượt chấm công khi offline', async ({ page, context }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Tổng quan' })).toBeVisible();

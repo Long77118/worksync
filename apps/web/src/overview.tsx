@@ -13,6 +13,7 @@ export const statusLabel: Record<string, [string, string]> = {
 };
 export const auditLabel: Record<string, string> = {
   'attendance.in': 'đã vào ca', 'attendance.out': 'đã ra ca', 'attendance.adjusted': 'đã điều chỉnh bảng công',
+  'attendance.deleted': 'đã xóa bản ghi chấm công',
   'attendance.missing_out': 'quên ra ca',
   'attendance.requested': 'đã gửi yêu cầu điều chỉnh', 'device.requested': 'đã gửi yêu cầu thiết bị',
   'device.collision_review': 'có tín hiệu trình duyệt trùng', 'device.approved': 'đã duyệt thiết bị',
@@ -25,6 +26,7 @@ export const auditLabel: Record<string, string> = {
   'employee.deletion_started': 'đã yêu cầu xóa nhân viên', 'employee.deleted': 'đã xóa nhân viên',
   'shift.saved': 'đã lưu mẫu ca', 'shift.deleted': 'đã xóa mẫu ca',
   'shift.assigned': 'đã phân ca', 'shift.reassigned': 'đã đổi ca', 'shift.unassigned': 'đã gỡ ca',
+  'shift.rescheduled': 'đã chuyển ngày làm việc',
   'security.denied': 'bị từ chối thao tác', 'admin.initialized': 'đã khởi tạo quản trị viên',
   'settings.updated': 'đã cập nhật cài đặt', 'attendance.request_approved': 'đã duyệt điều chỉnh', 'attendance.request_rejected': 'đã từ chối điều chỉnh',
   'notification.config_updated': 'đã chỉnh lịch nhắc chấm công', 'notification.template_created': 'đã thêm mẫu thông báo',

@@ -47,6 +47,9 @@ export function adjustmentBaseVersion(shift: Assignment, row: Attendance | null)
 }
 export const adjustmentIsCurrent = (expected: string | undefined, shift: Assignment, row: Attendance | null) =>
   expected === undefined ? row === null : expected === adjustmentBaseVersion(shift, row);
+type AttendanceTimes = Pick<Attendance, 'checkIn' | 'checkOut'>;
+export const matchesAttendanceTimes = (row: AttendanceTimes | null | undefined, expected: AttendanceTimes | null | undefined) =>
+  expected === undefined || (row?.checkIn === expected?.checkIn && row?.checkOut === expected?.checkOut);
 
 export function calculate(shift: Assignment, checkIn: string, checkOut: string | null, adjusted = false): Attendance {
   const late = Date.parse(checkIn) > Date.parse(shift.startsAt) + shift.graceMinutes * MINUTE;

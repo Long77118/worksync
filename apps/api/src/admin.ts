@@ -3,8 +3,8 @@ import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, Settings, Shift, User,
 } from '../../../packages/types';
 import { employeeAuthEmail } from '../../../packages/shared/accounts';
-import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentSlots, calculate, dayOffset, instant, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
-import type { adjustmentForm, assignmentForm, decisionForm, employeeForm, employeeUpdate, networkForm, shiftForm } from '../../../packages/validation';
+import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentSlots, calculate, dayOffset, instant, matchesAttendanceTimes, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
+import type { adminAdjustmentForm, assignmentForm, attendanceDeleteForm, decisionForm, employeeForm, employeeUpdate, networkForm, shiftForm } from '../../../packages/validation';
 import { audit, currentActor, datedWork, defaultSettings, requireSeparateWorkedTime, settingsPath } from './records';
 import { changeAccount, createAccount, lookupAccount, resetAccountPassword, type Actor } from './identity';
 import { deviceRequestPath, deviceView, retire } from './device';
@@ -352,18 +352,38 @@ async function adjusted(tx: Transaction, uid: string, assignmentId: string, inpu
   await requireSeparateWorkedTime(tx, row, now);
   return { row, prior };
 }
-export function directAdjust(db: Database, actor: Actor, uid: string, input: z.infer<typeof adjustmentForm>) {
+export function directAdjust(db: Database, actor: Actor, uid: string, input: z.infer<typeof adminAdjustmentForm>) {
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
     const { row, prior } = await adjusted(tx, uid, input.assignmentId, input);
+    if (!matchesAttendanceTimes(prior, input.expected)) throw conflict('Giờ chấm công đã thay đổi. Hãy tải lại và kiểm tra trước khi lưu.');
     tx.set('attendance/' + row.id, row);
     adjustmentAudit(tx, actor.user.id, row, prior, input.reason);
     return row;
   });
 }
+const recordedTimes = (record: Attendance | null) => [record?.checkIn ?? '—', record?.checkOut ?? '—'].join(' / ');
 function adjustmentAudit(tx: Transaction, actor: string, row: Attendance, prior: Attendance | null, reason: string) {
-  const times = (record: Attendance | null) => [record?.checkIn ?? '—', record?.checkOut ?? '—'].join(' / ');
-  audit(tx, actor, 'attendance.adjusted', row.id, reason + ' | ' + times(prior) + ' → ' + times(row));
+  audit(tx, actor, 'attendance.adjusted', row.id, reason + ' | ' + recordedTimes(prior) + ' → ' + recordedTimes(row));
+}
+export function removeAttendance(db: Database, actor: Actor, id: string, input: z.infer<typeof attendanceDeleteForm>) {
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const [record, request] = await Promise.all([
+      tx.get<Attendance>('attendance/' + id), tx.get<AttendanceRequest>(requestPath(id)),
+    ]);
+    const row = must(record, 'Không tìm thấy bản ghi chấm công.');
+    if (!matchesAttendanceTimes(row, input.expected)) throw conflict('Giờ chấm công đã thay đổi. Hãy tải lại và kiểm tra trước khi xóa.');
+    const now = iso();
+    if (request?.status === 'pending') {
+      const decisionReason = 'Bản ghi chấm công của ca đã được xóa.';
+      tx.set(requestPath(id), { ...request, status: 'rejected', decidedAt: now, decisionReason });
+      audit(tx, actor.user.id, 'attendance.request_rejected', id, decisionReason, now);
+    }
+    tx.delete('attendance/' + id);
+    audit(tx, actor.user.id, 'attendance.deleted', id, input.reason + ' | ' + recordedTimes(row), now);
+    return { ok: true };
+  });
 }
 export function reviewAdjustment(db: Database, actor: Actor, id: string, input: z.infer<typeof decisionForm>) {
   return db.transaction(async tx => {

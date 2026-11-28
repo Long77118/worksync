@@ -1,12 +1,12 @@
 import {
-  adjustmentBaseVersion, adjustmentIsCurrent, assignmentFor, assignmentKey, calculate, chooseAction, dayOffset, instant, missedCheckouts, overlapsAssignment,
+  adjustmentBaseVersion, adjustmentIsCurrent, assignmentFor, assignmentKey, calculate, chooseAction, dayOffset, instant, matchesAttendanceTimes, missedCheckouts, overlapsAssignment,
   recordsWithMissingOut, requestedTimesFit, workedOverlap, workDate, workDates,
 } from '../../../packages/shared/attendance';
 import { canonicalCidr, matchNetwork } from '../../../packages/shared/network';
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, Network, Role, Session, Settings, Shift, User,
 } from '../../../packages/types';
-import { adjustmentForm, assignmentForm, employeeForm, employeePasswordReset, networkForm } from '../../../packages/validation';
+import { adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, networkForm } from '../../../packages/validation';
 import type { Call, Client } from './client';
 import { UIError } from './client';
 import { demoNotifications } from './notification-demo';
@@ -324,8 +324,27 @@ export function demoClient(): Client {
         return row as T;
       }
     } else if (collection === 'attendance' && id) {
-      const parsed = adjustmentForm.safeParse(input);
+      if (method === 'DELETE') {
+        const parsed = attendanceDeleteForm.safeParse(input);
+        if (!parsed.success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
+        const record = data.attendance.find(row => row.id === id);
+        if (!record) throw new UIError('Không tìm thấy bản ghi chấm công.');
+        if (!matchesAttendanceTimes(record, parsed.data.expected)) throw new UIError('Giờ chấm công đã thay đổi. Hãy tải lại và kiểm tra trước khi xóa.');
+        const request = data.attendanceRequests.find(row => row.id === id && row.status === 'pending');
+        if (request) {
+          request.status = 'rejected';
+          request.decidedAt = now();
+          request.decisionReason = 'Bản ghi chấm công của ca đã được xóa.';
+          addAudit('attendance.request_rejected', id, request.decisionReason);
+        }
+        data.attendance = data.attendance.filter(row => row.id !== id);
+        addAudit('attendance.deleted', id, parsed.data.reason);
+        return { ok: true } as T;
+      }
+      const parsed = adminAdjustmentForm.safeParse(input);
       if (!parsed.success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
+      const record = data.attendance.find(row => row.id === parsed.data.assignmentId);
+      if (!matchesAttendanceTimes(record, parsed.data.expected)) throw new UIError('Giờ chấm công đã thay đổi. Hãy tải lại và kiểm tra trước khi lưu.');
       return addAdjustment(id, parsed.data.assignmentId, parsed.data) as T;
     } else if (collection === 'attendance-requests') {
       const request = data.attendanceRequests.find(x => x.id === id);

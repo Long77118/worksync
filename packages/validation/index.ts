@@ -49,9 +49,12 @@ export const assignmentForm = z.object({
 const cidrInput = z.string().trim().max(80);
 export const networkForm = z.object({ name: text(), cidr: cidrInput, enabled: z.boolean(), expectedCidr: cidrInput.min(1).optional() })
   .strict().refine(row => !row.expectedCidr || !row.cidr);
-export const adjustmentForm = z.object({
-  assignmentId: id, checkIn: z.iso.datetime({ precision: 3 }), checkOut: z.iso.datetime({ precision: 3 }).nullable(), reason,
+const attendanceTimes = z.object({
+  checkIn: z.iso.datetime({ precision: 3 }), checkOut: z.iso.datetime({ precision: 3 }).nullable(),
 }).strict();
+export const adjustmentForm = attendanceTimes.extend({ assignmentId: id, reason }).strict();
+export const adminAdjustmentForm = adjustmentForm.extend({ expected: attendanceTimes.nullable().optional() }).strict();
+export const attendanceDeleteForm = z.object({ reason, expected: attendanceTimes }).strict();
 export const decisionForm = z.object({ approve: z.boolean(), reason }).strict();
 export const settingsForm = z.object({ workplaceName: text(), address: z.string().trim().max(240) }).strict();
 export const dateRange = z.object({ from: date, to: date }).refine(q => q.from <= q.to && Date.parse(q.to) - Date.parse(q.from) <= 100 * 86400000);

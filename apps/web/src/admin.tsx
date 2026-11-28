@@ -308,7 +308,26 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
         const input = adjustmentInput(form);
         const target = shifts.find(a => a.id === input.assignmentId);
         if (!target) throw new UIError('Hãy chọn ca làm việc cần điều chỉnh.');
-        await client.call('/admin/attendance/' + target.userId, 'PUT', input);
+        const prior = index.get(target.id);
+        if (row && asText(form, 'checkIn') === asDateTime(row.checkIn)) input.checkIn = row.checkIn;
+        if (row && asText(form, 'checkOut') === asDateTime(row.checkOut)) input.checkOut = row.checkOut;
+        await client.call('/admin/attendance/' + target.userId, 'PUT', {
+          ...input, expected: prior ? { checkIn: prior.checkIn, checkOut: prior.checkOut } : null,
+        });
+      },
+    });
+  };
+  const remove = (shift: Assignment, row: Attendance) => {
+    const pending = data.attendanceRequests.some(request => request.id === shift.id && request.status === 'pending');
+    open({
+      title: 'Xóa bản ghi chấm công', submit: 'Xóa bản ghi', danger: true,
+      note: 'Xóa giờ chấm công của ' + personName(data.staff, shift.userId) + ' · ' + dd(shift.date) + ' · ' + shiftLabel(shift) + '.'
+        + (pending ? ' Yêu cầu điều chỉnh đang chờ của ca này sẽ được từ chối.' : ''),
+      fields: [reasonField], success: 'Đã xóa bản ghi chấm công.',
+      run: async form => {
+        await client.call('/admin/attendance/' + shift.id, 'DELETE', {
+          reason: asText(form, 'reason'), expected: { checkIn: row.checkIn, checkOut: row.checkOut },
+        });
       },
     });
   };
@@ -354,12 +373,16 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
     </div>
     <div className="admin-result-summary" aria-live="polite"><strong>{loading ? 'Đang tải bảng công…' : rows.length + ' ca'}</strong>
       <span>{scopeLabel}{worksheet && !loading && rows.length > 0 ? ' · Excel gồm tất cả ca trong bộ lọc' : ''}</span></div>
-    <Table mobileCards headers={['Nhân viên', 'Ngày', 'Ca làm', 'Giờ vào', 'Giờ ra', 'Số giờ', 'Trạng thái', ...(worksheet ? ['Thao tác'] : [])]}
+    <Table mobileCards headers={['Nhân viên', 'Ngày', 'Ca làm', 'Giờ vào', 'Giờ ra', 'Số giờ', 'Trạng thái', 'Thao tác']}
       rows={shown.map(({ shift, row, code }, i) => ({
         key: shift.id, cells: [<Person user={data.staff.find(u => u.id === shift.userId)} fallback={shift.userId} index={i} />,
           dd(shift.date), shiftLabel(shift), hm(row?.checkIn), hm(row?.checkOut),
           row?.checkOut ? <div className="stack-cell"><b>{duration(row.workedMinutes)}</b>{row.earlyMinutes > 0 && <small>Về sớm {row.earlyMinutes}p</small>}{row.overtimeMinutes > 0 && <small>Tăng ca {row.overtimeMinutes}p</small>}</div> : '—',
-          <Status code={code} />, ...(worksheet ? [<button className="button button-sm" disabled={loading} onClick={() => adjust(shift, row)}><Pencil size={14} /> Điều chỉnh</button>] : [])],
+          <Status code={code} />, <div className="inline-actions attendance-actions">
+            <button className="button button-sm" disabled={loading} onClick={() => adjust(shift, row)}><Pencil size={14} />
+              {worksheet ? 'Điều chỉnh' : row ? 'Sửa giờ' : 'Ghi giờ'}</button>
+            {row && <button className="button button-sm" disabled={loading} onClick={() => remove(shift, row)}><Trash2 size={14} /> Xóa bản ghi</button>}
+          </div>],
       }))} empty="Không có ca phù hợp với bộ lọc." />
     {pages > 1 && <div className="admin-pagination" aria-label="Phân trang bảng công">
       <span>{startAt + 1}–{startAt + shown.length} / {rows.length} ca</span>

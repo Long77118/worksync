@@ -180,6 +180,7 @@ svg { flex-shrink:0; }
 .admin-result-summary,.admin-pagination { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:10px 14px; color:var(--muted); font-size:12px; border-block-start:1px solid var(--line); }
 .admin-result-summary strong { color:var(--ink); }
 .admin-records .filters select { max-width:100%; }
+.attendance-actions { flex-wrap:wrap; }
 .assignment-preview { padding:11px 12px; border:1px solid var(--line); border-radius:9px; background:var(--subtle); margin-top:11px; font-size:12px; }
 .assignment-preview ul { list-style:none; padding:0; margin:7px 0; }
 .assignment-preview li { display:flex; align-items:start; justify-content:space-between; gap:10px; border-top:1px solid var(--line); padding:4px 0; }

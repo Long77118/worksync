@@ -604,6 +604,27 @@ describe('Chấm công nhiều ca', () => {
       data: { approve: true, reason: 'Đối chiếu bảng công.' } })).status).toBe(200);
     expect(await db.get('attendance/' + assignment.id)).toMatchObject({ checkOut: draft.checkOut, workedMinutes: 120 });
   });
+  it('chỉ quản trị viên được sửa và xóa giờ đã ghi khi bản ghi còn khớp', async () => {
+    const path = '/admin/attendance/' + assignment.id;
+    const oldTimes = { checkIn: instant(day, '08:00'), checkOut: instant(day, '10:00') };
+    const newTimes = { ...oldTimes, checkOut: instant(day, '10:15') };
+    const reason = 'Đối chiếu lại giờ làm.';
+    db.data.set('attendance/' + assignment.id, calculate(assignment, oldTimes.checkIn, oldTimes.checkOut));
+    const edit = { assignmentId: assignment.id, ...newTimes, reason, expected: oldTimes };
+    const remove = { method: 'DELETE', data: { reason, expected: oldTimes } };
+    expect((await api(path, remove)).status).toBe(403);
+    expect((await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: edit })).status).toBe(200);
+    expect((await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: edit })).status).toBe(409);
+    expect((await api(path, { as: 'adm', ...remove })).status).toBe(409);
+    expect(await db.get('attendance/' + assignment.id)).toMatchObject(newTimes);
+    expect((await api('/employee/adjustments', { data: { assignmentId: assignment.id, ...newTimes, reason } })).status).toBe(201);
+    expect((await api(path, { as: 'adm', method: 'DELETE', data: { reason, expected: newTimes } })).status).toBe(200);
+    expect(await db.get('attendance/' + assignment.id)).toBeNull();
+    expect(await db.get('shiftAssignments/' + assignment.id)).toMatchObject({ id: assignment.id });
+    expect(await db.get('attendanceRequests/' + assignment.id)).toMatchObject({ status: 'rejected' });
+    expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'attendance.deleted' }] }))
+      .toMatchObject([{ actor: admin.id, target: assignment.id, detail: expect.stringContaining(reason) }]);
+  });
   it('chặn điều chỉnh chồng giờ trong ngày, kể cả khi ghi đồng thời', async () => {
     clock('20:00');
     const direct = (assignmentId: string, checkIn: string, checkOut: string) =>

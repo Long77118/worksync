@@ -10,7 +10,7 @@ import { approved, proof, punch, punchOptions, register, registrationOptions, se
 import { currentActor, audit, datedWork, workState } from './records';
 import { matchNetwork, networkPolicy, sourceIp } from './network';
 import {
-  addEmployee, assignShift, directAdjust, removeAssignment, removeEmployee, removeNetwork, removeShift, resetEmployeePassword, reviewAdjustment, reviewDevice, revokeDevice,
+  addEmployee, assignShift, directAdjust, removeAssignment, removeAttendance, removeEmployee, removeNetwork, removeShift, resetEmployeePassword, reviewAdjustment, reviewDevice, revokeDevice,
   saveNetwork, saveSettings, saveShift, securityHistory, snapshot, updateEmployee,
 } from './admin';
 import { cleanup } from './maintenance';
@@ -19,7 +19,7 @@ import { cleanupNotifications, runNotifications } from './notifications';
 import type { Assignment, Attendance, AttendanceRequest } from '../../../packages/types';
 import { adjustmentBaseVersion, requestedTimesFit } from '../../../packages/shared/attendance';
 import {
-  action, adjustmentForm, assignmentForm, dateRange, decisionForm, employeeForm, employeePasswordReset, employeeUpdate, enrollFinish,
+  action, adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, dateRange, decisionForm, employeeForm, employeePasswordReset, employeeUpdate, enrollFinish,
   enrollOptions, id, networkForm, punchFinish, reason, settingsForm, shiftForm,
 } from '../../../packages/validation';
 import { z } from 'zod';
@@ -178,7 +178,8 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
   app.delete('/v1/admin/shifts/:id', async c => c.json(await removeShift(c.var.db, c.var.actor, param(c))));
   app.post('/v1/admin/assignments', async c => c.json(await assignShift(c.var.db, c.var.actor, await body(c, assignmentForm)), 201));
   app.delete('/v1/admin/assignments/:id', async c => c.json(await removeAssignment(c.var.db, c.var.actor, param(c))));
-  app.put('/v1/admin/attendance/:id', async c => c.json(await directAdjust(c.var.db, c.var.actor, param(c), await body(c, adjustmentForm))));
+  app.put('/v1/admin/attendance/:id', async c => c.json(await directAdjust(c.var.db, c.var.actor, param(c), await body(c, adminAdjustmentForm))));
+  app.delete('/v1/admin/attendance/:id', async c => c.json(await removeAttendance(c.var.db, c.var.actor, param(c), await body(c, attendanceDeleteForm))));
   app.post('/v1/admin/attendance-requests/:id', async c => c.json(await reviewAdjustment(c.var.db, c.var.actor, param(c), await body(c, decisionForm))));
   app.put('/v1/admin/settings', async c => c.json(await saveSettings(c.var.db, c.var.actor, await body(c, settingsForm))));
   app.route('/v1', notificationRoutes);
