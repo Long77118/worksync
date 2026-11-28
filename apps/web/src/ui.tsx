@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { Activity, AlertCircle, Check, CircleCheck, LoaderCircle, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { ZONE, dayOffset, workDate } from '../../../packages/shared/attendance';
+import type { Assignment } from '../../../packages/types';
 import { errorText } from './client';
 
 const time = new Intl.DateTimeFormat('vi-VN', { timeZone: ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -9,6 +10,7 @@ const clock = new Intl.DateTimeFormat('vi-VN', { timeZone: ZONE, hour: '2-digit'
 const local = new Intl.DateTimeFormat('vi-VN', { timeZone: ZONE, day: '2-digit', month: '2-digit', year: 'numeric' });
 const english = new Intl.DateTimeFormat('vi-VN', { timeZone: ZONE, weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' });
 export const hm = (date?: string | null) => date ? time.format(new Date(date)) : '—';
+export const shiftLabel = (shift: Assignment) => 'Ca ' + (shift.slot ?? 1) + ' · ' + shift.name;
 export const hms = (date: number) => clock.format(date);
 export const dd = (date?: string | null) => date ? local.format(new Date(date)) : '—';
 export const longDate = (date: string) => { const s = english.format(new Date(date)); return s.charAt(0).toUpperCase() + s.slice(1); };

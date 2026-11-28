@@ -36,10 +36,12 @@ export const punchFinish = z.object({
 }).strict();
 export const shiftForm = z.object({ name: text(), start: time, end: time, graceMinutes: z.number().int().min(0).max(120) })
   .strict().refine(row => row.start !== row.end);
-export const assignmentForm = z.object({ userId: id, date, shiftId: id }).strict();
+export const assignmentForm = z.object({
+  userId: id, date, shiftId: id, slot: z.number().int().min(1).max(3).default(1), createOnly: z.boolean().optional(),
+}).strict();
 export const networkForm = z.object({ name: text(), cidr: z.string().trim().max(80), enabled: z.boolean() }).strict();
 export const adjustmentForm = z.object({
-  date, checkIn: z.iso.datetime({ precision: 3 }), checkOut: z.iso.datetime({ precision: 3 }).nullable(), reason,
+  assignmentId: id, checkIn: z.iso.datetime({ precision: 3 }), checkOut: z.iso.datetime({ precision: 3 }).nullable(), reason,
 }).strict();
 export const decisionForm = z.object({ approve: z.boolean(), reason }).strict();
 export const settingsForm = z.object({ workplaceName: text(), address: z.string().trim().max(240) }).strict();

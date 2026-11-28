@@ -2,9 +2,9 @@ import type { z } from 'zod';
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, Settings, Shift, User,
 } from '../../../packages/types';
-import { assignmentFor, assignmentKey, calculate, dayOffset, instant, requestedTimesFit } from '../../../packages/shared/attendance';
+import { assignmentFor, assignmentKey, assignmentSlots, calculate, dayOffset, instant, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
 import type { adjustmentForm, assignmentForm, decisionForm, employeeForm, employeeUpdate, networkForm, shiftForm } from '../../../packages/validation';
-import { audit, currentActor, dated, defaultSettings, settingsPath } from './records';
+import { audit, currentActor, datedWork, defaultSettings, settingsPath } from './records';
 import { changeAccount, createAccount, lookupAccount, type Actor } from './identity';
 import { deviceRequestPath, deviceView, retire } from './device';
 import { matchNetwork, NETWORK_PATH, networkPolicy, normalizeCidr } from './network';
@@ -15,15 +15,15 @@ import { eq, lt, type Database, type Transaction, type Query } from './store';
 
 const userPath = (uid: string) => 'users/' + uid;
 const shiftPath = (id: string) => 'shifts/' + id;
-const assignmentPath = (uid: string, date: string) => 'shiftAssignments/' + assignmentKey(uid, date);
+const assignmentPath = (id: string) => 'shiftAssignments/' + id;
 const requestPath = (id: string) => 'attendanceRequests/' + id;
 const devicePath = (id: string) => 'devices/' + id;
 const publicUser = ({ id, name, email, role, enabled, team, createdAt }: User): User => ({ id, name, email, role, enabled, team, createdAt });
 
 export async function snapshot(db: Database, range: { from: string; to: string }, sourceIp: string | null): Promise<AdminSnapshot> {
-  const [users, attendance, assignments, recentDevices, recentDeviceRequests, recentAttendanceRequests, audits, networks, shifts, settings,
+  const [users, work, recentDevices, recentDeviceRequests, recentAttendanceRequests, audits, networks, shifts, settings,
     activeDevices, pendingDevices, pendingDeviceRequests, pendingAttendanceRequests, networkHistory] = await Promise.all([
-    db.query<User>('users'), dated<Attendance>(db, 'attendance', range), dated<Assignment>(db, 'shiftAssignments', range),
+    db.query<User>('users'), datedWork(db, range),
     db.query<Device>('devices', { order: { field: 'createdAt', descending: true }, limit: 350 }),
     db.query<DeviceRequest>('deviceRequests', { order: { field: 'createdAt', descending: true }, limit: 250 }),
     db.query<AttendanceRequest>('attendanceRequests', { order: { field: 'createdAt', descending: true }, limit: 250 }),
@@ -37,7 +37,7 @@ export async function snapshot(db: Database, range: { from: string; to: string }
   ]);
   const unique = <T extends { id: string }>(...groups: T[][]) => [...new Map(groups.flat().map(row => [row.id, row])).values()];
   return {
-    staff: users.filter(u => u.role === 'employee').map(publicUser), attendance, assignments,
+    staff: users.filter(u => u.role === 'employee').map(publicUser), attendance: work.records, assignments: work.assignments,
     devices: unique(pendingDevices, activeDevices, recentDevices).map(deviceView),
     deviceRequests: unique(pendingDeviceRequests, recentDeviceRequests),
     attendanceRequests: unique(pendingAttendanceRequests, recentAttendanceRequests),
@@ -193,18 +193,20 @@ export function saveShift(db: Database, actor: Actor, id: string, input: z.infer
 export function assignShift(db: Database, actor: Actor, input: z.infer<typeof assignmentForm>) {
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
-    const [user, shift, prev, next, existing, row] = await Promise.all([
+    const key = assignmentKey(input.userId, input.date, input.slot);
+    const nearby = [-1, 0, 1].flatMap(offset => assignmentSlots.map(slot =>
+      assignmentPath(assignmentKey(input.userId, dayOffset(input.date, offset), slot))));
+    const [user, shift, schedule, row] = await Promise.all([
       tx.get<User>(userPath(input.userId)), tx.get<Shift>(shiftPath(input.shiftId)),
-      tx.get<Assignment>(assignmentPath(input.userId, dayOffset(input.date, -1))),
-      tx.get<Assignment>(assignmentPath(input.userId, dayOffset(input.date, 1))),
-      tx.get<Assignment>(assignmentPath(input.userId, input.date)),
-      tx.get<Attendance>('attendance/' + assignmentKey(input.userId, input.date)),
+      tx.getMany<Assignment>(nearby), tx.get<Attendance>('attendance/' + key),
     ]);
     if (user?.role !== 'employee' || !user.enabled) throw conflict('Chỉ phân ca cho nhân viên đang hoạt động.');
-    const assignment = assignmentFor(must(shift), input.userId, input.date);
+    const assignment = assignmentFor(must(shift), input.userId, input.date, input.slot);
     if (row) throw conflict('Ca đã có bản ghi chấm công.');
-    if ((prev && prev.endsAt > assignment.startsAt) || (next && next.startsAt < assignment.endsAt)) throw conflict('Ca làm bị trùng thời gian.');
-    tx.set(assignmentPath(input.userId, input.date), assignment);
+    const existing = schedule.some(other => other?.id === key);
+    if (existing && input.createOnly) throw conflict('Thứ tự ca này đã có lịch. Chọn ca khác hoặc sửa lịch đã phân.');
+    if (schedule.some(other => other && overlapsAssignment(assignment, other))) throw conflict('Ca làm bị trùng thời gian.');
+    tx.set(assignmentPath(key), assignment, !existing);
     audit(tx, actor.user.id, existing ? 'shift.reassigned' : 'shift.assigned', assignment.id, assignment.name);
     return assignment;
   });
@@ -212,7 +214,7 @@ export function assignShift(db: Database, actor: Actor, input: z.infer<typeof as
 export function removeAssignment(db: Database, actor: Actor, key: string) {
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
-    must(await tx.get<Assignment>('shiftAssignments/' + key));
+    must(await tx.get<Assignment>(assignmentPath(key)));
     if (await tx.get<Attendance>('attendance/' + key)) throw conflict('Ca đã có bản ghi chấm công.');
     tx.delete('shiftAssignments/' + key);
     audit(tx, actor.user.id, 'shift.unassigned', key);
@@ -220,15 +222,16 @@ export function removeAssignment(db: Database, actor: Actor, key: string) {
   });
 }
 
-async function adjusted(tx: Transaction, uid: string, input: z.infer<typeof adjustmentForm>) {
-  const assignment = must(await tx.get<Assignment>(assignmentPath(uid, input.date)), 'Không có ca được phân vào ngày này.');
+async function adjusted(tx: Transaction, uid: string, assignmentId: string, input: Pick<Attendance, 'checkIn' | 'checkOut'>) {
+  const assignment = await tx.get<Assignment>(assignmentPath(assignmentId));
+  if (!assignment || assignment.userId !== uid) throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy ca được phân cho nhân viên này.');
   if (!requestedTimesFit(assignment, input.checkIn, input.checkOut, iso())) throw conflict('Giờ điều chỉnh nằm ngoài ca hoặc ở tương lai.');
   return calculate(assignment, input.checkIn, input.checkOut, true);
 }
 export function directAdjust(db: Database, actor: Actor, uid: string, input: z.infer<typeof adjustmentForm>) {
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
-    const row = await adjusted(tx, uid, input);
+    const row = await adjusted(tx, uid, input.assignmentId, input);
     const prior = await tx.get<Attendance>('attendance/' + row.id);
     tx.set('attendance/' + row.id, row);
     adjustmentAudit(tx, actor.user.id, row, prior, input.reason);
@@ -245,7 +248,7 @@ export function reviewAdjustment(db: Database, actor: Actor, id: string, input: 
     const request = must(await tx.get<AttendanceRequest>(requestPath(id)));
     if (request.status !== 'pending') throw conflict('Yêu cầu đã được xử lý.');
     if (input.approve) {
-      const row = await adjusted(tx, request.userId, request);
+      const row = await adjusted(tx, request.userId, request.id, request);
       const previous = await tx.get<Attendance>('attendance/' + row.id);
       tx.set('attendance/' + row.id, row);
       adjustmentAudit(tx, actor.user.id, row, previous, input.reason);

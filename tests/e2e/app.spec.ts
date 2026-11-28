@@ -25,6 +25,40 @@ test('nhân viên: xem ca, xác nhận ra ca và kiểm tra lịch sử', async 
   await page.getByRole('button', { name: 'Tháng trước' }).click();
   await expect(page.getByRole('heading', { name: 'Tháng 10/2026' })).toBeVisible();
 });
+test('quản trị: chọn thứ tự ca 2 và 3 cho cùng một nhân viên', async ({ page }) => {
+  await page.goto('/#shifts');
+  await expect(page.getByRole('heading', { name: 'Ca làm việc', exact: true })).toBeVisible();
+  const afternoon = page.getByRole('row', { name: /Nguyễn Hà Linh.*Ca 2 · Ca chiều/ });
+  await afternoon.getByRole('button', { name: 'Gỡ ca' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Gỡ ca' }).click();
+  await expect(afternoon).toHaveCount(0);
+  for (const [slot, template] of [['2', 'afternoon'], ['3', 'overnight']]) {
+    await page.getByRole('button', { name: 'Phân ca', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('combobox', { name: 'Nhân viên', exact: true }).selectOption('emp1');
+    await dialog.getByRole('combobox', { name: 'Thứ tự ca', exact: true }).selectOption(slot);
+    await dialog.getByRole('combobox', { name: 'Mẫu ca', exact: true }).selectOption(template);
+    await dialog.getByRole('button', { name: 'Lưu thay đổi' }).click();
+    await expect(dialog).toBeHidden();
+  }
+  await expect(afternoon).toBeVisible();
+  await expect(page.getByRole('row', { name: /Nguyễn Hà Linh.*Ca 3 · Ca đêm/ })).toBeVisible();
+});
+test('nhân viên: xem tổng giờ và chọn điều chỉnh đúng ca trong cùng ngày', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Chế độ demo' }).click();
+  await page.getByRole('button', { name: 'Lịch sử', exact: true }).click();
+  await page.getByRole('button', { name: '26/11/2026, đã vào 2 ca' }).click();
+  await expect(page.getByText('Tổng giờ đã làm · 12g 0p')).toBeVisible();
+  await expect(page.getByRole('row', { name: /Ca 1 · Ca sáng/ })).toBeVisible();
+  const afternoon = page.getByRole('row', { name: /Ca 2 · Ca chiều/ });
+  await afternoon.getByRole('button', { name: 'Điều chỉnh' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByLabel('Ca làm việc')).toHaveValue('emp1~2026-11-26~2');
+  await dialog.getByRole('textbox', { name: 'Lý do' }).fill('Xin kiểm tra giờ ra ca chiều.');
+  await dialog.getByRole('button', { name: 'Gửi yêu cầu' }).click();
+  await expect(page.getByRole('row', { name: /Ca 2 · Ca chiều.*Xin kiểm tra giờ ra ca chiều/ })).toBeVisible();
+});
 test('bản demo tải font và khóa lượt chấm công khi offline', async ({ page, context }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Tổng quan' })).toBeVisible();
@@ -66,6 +100,9 @@ test('bảng công: lọc tháng và tải tệp XLSX', async ({ page, browserNa
   });
   const xml = strFromU8(unzipSync(new Uint8Array(bytes))['xl/worksheets/sheet1.xml']);
   expect(xml).toContain('Nguyễn Hà Linh');
+  expect(xml).toContain('Ca 1 · Ca sáng');
+  expect(xml).toContain('Ca 2 · Ca chiều');
+  expect(xml).toMatch(/<c r="K\d+"><v>720<\/v>/);
   expect(xml).not.toContain('Lê Anh Tuấn');
   const expectedSandboxCancel = process.platform === 'win32' && browserName === 'chromium'
     && process.env.WS_ALLOW_BLOCKED_CHROMIUM_DOWNLOAD === '1';

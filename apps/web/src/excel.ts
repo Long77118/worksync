@@ -1,15 +1,36 @@
 import { strToU8, zipSync } from 'fflate';
+import { assignmentKey } from '../../../packages/shared/attendance';
+import type { Assignment, Attendance } from '../../../packages/types';
+import { dd, hm, shiftLabel } from './ui';
 
 const xsi = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const pkg = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const declaration = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
-const labels = ['Ngày', 'Nhân viên', 'Ca làm', 'Giờ vào', 'Giờ ra', 'Phút làm', 'Phút trễ', 'Phút về sớm', 'Phút tăng ca', 'Trạng thái'];
+const labels = ['Ngày', 'Nhân viên', 'Ca làm', 'Giờ vào', 'Giờ ra', 'Phút làm', 'Phút trễ', 'Phút về sớm', 'Phút tăng ca', 'Trạng thái', 'Tổng phút trong ngày'];
 const xmlText = (value: string) => Array.from(value).filter(ch => {
   const code = ch.codePointAt(0) ?? 0;
   return code === 9 || code === 10 || code === 13 || (code >= 32 && code < 0xd800)
     || (code >= 0xe000 && code <= 0xfffd) || code >= 0x10000;
 }).join('').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+export function timesheetRows(shifts: { shift: Assignment; status: string }[], records: Attendance[], employeeName: (uid: string) => string) {
+  const byId = new Map(records.map(row => [row.assignmentId, row]));
+  const totals = new Map<string, number>();
+  for (const row of records) {
+    const day = assignmentKey(row.userId, row.date);
+    totals.set(day, (totals.get(day) ?? 0) + row.workedMinutes);
+  }
+  const shown = new Set<string>();
+  return shifts.map(({ shift, status }) => {
+    const row = byId.get(shift.id);
+    const day = assignmentKey(shift.userId, shift.date);
+    const total = shown.has(day) ? '' : totals.get(day) ?? 0;
+    shown.add(day);
+    return [dd(shift.date), employeeName(shift.userId), shiftLabel(shift), hm(row?.checkIn), hm(row?.checkOut),
+      row?.workedMinutes ?? 0, row?.lateMinutes ?? 0, row?.earlyMinutes ?? 0, row?.overtimeMinutes ?? 0, status, total];
+  });
+}
 
 export function workbook(rows: (string | number)[][]) {
   const data = [labels, ...rows].map((values, i) => {
@@ -39,8 +60,8 @@ export function workbook(rows: (string | number)[][]) {
     'xl/worksheets/sheet1.xml': '<worksheet xmlns="' + xsi + '"><sheetViews><sheetView workbookViewId="0">' +
       '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>' +
       '<col min="1" max="1" width="15" customWidth="1"/><col min="2" max="3" width="28" customWidth="1"/>' +
-      '<col min="4" max="9" width="17" customWidth="1"/><col min="10" max="10" width="22" customWidth="1"/></cols><sheetData>' +
-      data + '</sheetData><autoFilter ref="A1:J' + (rows.length + 1) + '"/></worksheet>',
+      '<col min="4" max="9" width="17" customWidth="1"/><col min="10" max="11" width="22" customWidth="1"/></cols><sheetData>' +
+      data + '</sheetData><autoFilter ref="A1:K' + (rows.length + 1) + '"/></worksheet>',
   };
   return zipSync(Object.fromEntries(Object.entries(files).map(([name, contents]) => [name, strToU8(declaration + contents)])));
 }

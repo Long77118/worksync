@@ -18,7 +18,7 @@ try {
     entries.push(['users/' + uid, { id: uid, name, email: uid + '@example.test', team: 'Dữ liệu giả', enabled: false, role: 'employee', createdAt }]);
     const startsAt = new Date(today + 'T08:00:00+07:00').toISOString();
     const endsAt = new Date(today + 'T17:00:00+07:00').toISOString();
-    entries.push(['shiftAssignments/' + id, { id, userId: uid, shiftId: shift.id, name: shift.name, date: today, startsAt, endsAt, graceMinutes: 5 }]);
+    entries.push(['shiftAssignments/' + id, { id, userId: uid, shiftId: shift.id, name: shift.name, date: today, slot: 1, startsAt, endsAt, graceMinutes: 5 }]);
     if (i < 2) entries.push(['attendance/' + id, { id, assignmentId: id, userId: uid, date: today, shiftName: shift.name,
       startsAt, endsAt, checkIn: startsAt, checkOut: null, workedMinutes: 0, lateMinutes: 0, earlyMinutes: 0, overtimeMinutes: 0 }]);
   }

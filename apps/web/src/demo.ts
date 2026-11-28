@@ -1,7 +1,11 @@
-import { assignmentFor, assignmentKey, calculate, chooseAction, dayOffset, instant, workDate, workDates } from '../../../packages/shared/attendance';
+import {
+  assignmentFor, assignmentKey, calculate, chooseAction, dayOffset, instant, missedCheckouts, overlapsAssignment,
+  recordsWithMissingOut, requestedTimesFit, workDate, workDates,
+} from '../../../packages/shared/attendance';
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, Network, Role, Session, Settings, Shift, User,
 } from '../../../packages/types';
+import { adjustmentForm, assignmentForm } from '../../../packages/validation';
 import type { Call, Client } from './client';
 import { UIError } from './client';
 
@@ -23,6 +27,7 @@ const shifts: Shift[] = [
   { id: 'day', name: 'Ca hành chính', start: '08:00', end: '17:00', graceMinutes: 5 },
   { id: 'afternoon', name: 'Ca chiều', start: '13:00', end: '21:00', graceMinutes: 5 },
   { id: 'overnight', name: 'Ca đêm', start: '22:00', end: '06:00', graceMinutes: 5 },
+  { id: 'morning', name: 'Ca sáng', start: '08:00', end: '12:00', graceMinutes: 5 },
 ];
 
 function seed(): AdminSnapshot {
@@ -36,12 +41,19 @@ function seed(): AdminSnapshot {
   for (let back = 0; back < 27; back++) {
     const date = dayOffset(demoDate, -back);
     for (let i = 0; i < staff.length; i++) {
-      const assignment = assignmentFor(shifts[0], staff[i].id, date);
+      const split = i === 0 && back < 2;
+      const assignment = assignmentFor(split ? shifts[3] : shifts[0], staff[i].id, date);
       assignments.push(assignment);
       if (i >= (counts[6 - back] ?? 22)) continue;
       const checkIn = instant(date, i === 0 ? '07:54' : i % 6 === 2 ? '08:14' : '07:' + (42 + i % 17));
-      const checkOut = back ? instant(date, i % 6 === 3 ? '16:40' : i % 6 === 4 ? '17:28' : '17:00') : (i === 4 ? instant(date, '10:10') : null);
+      const checkOut = back ? instant(date, split ? '12:00' : i % 6 === 3 ? '16:40' : i % 6 === 4 ? '17:28' : '17:00')
+        : (i === 4 ? instant(date, '10:10') : null);
       attendance.push(calculate(assignment, checkIn, checkOut));
+      if (split) {
+        const afternoon = assignmentFor(shifts[1], staff[i].id, date, 2);
+        assignments.push(afternoon);
+        if (back) attendance.push(calculate(afternoon, instant(date, '12:55'), instant(date, '21:00')));
+      }
     }
   }
   const devices: DeviceView[] = staff.slice(0, 20).map((user, i) => ({
@@ -56,7 +68,7 @@ function seed(): AdminSnapshot {
     staff, assignments, attendance, shifts: [...shifts], devices: [...pendingDevices, ...devices], sourceIp: '203.0.113.24',
     deviceRequests: pendingDevices.map(d => ({ id: d.id, deviceId: d.id, userId: d.userId, reason: 'Đổi sang điện thoại mới.', status: 'pending', createdAt: d.createdAt })),
     attendanceRequests: [{
-      id: 'ar1', userId: staff[5].id, date: dayOffset(demoDate, -1), checkIn: instant(dayOffset(demoDate, -1), '08:00'),
+      id: assignmentKey(staff[5].id, dayOffset(demoDate, -1)), userId: staff[5].id, date: dayOffset(demoDate, -1), checkIn: instant(dayOffset(demoDate, -1), '08:00'),
       checkOut: instant(dayOffset(demoDate, -1), '17:00'), reason: 'Quên ghi nhận giờ ra ca.', createdAt: now(), status: 'pending',
     }],
     networks: [{ id: 'net1', name: 'Văn phòng chính', cidr: '203.0.113.24/32', enabled: true, updatedAt: instant('2026-11-23', '09:00') }],
@@ -69,7 +81,20 @@ function seed(): AdminSnapshot {
   };
 }
 function restore() {
-  try { const data = sessionStorage.getItem('ws:demo:v1'); if (data) return JSON.parse(data) as AdminSnapshot; } catch { /* Start clean. */ }
+  try {
+    const stored = sessionStorage.getItem('ws:demo:v1');
+    if (stored) {
+      const data = JSON.parse(stored) as AdminSnapshot;
+      data.assignments = data.assignments.map(shift => ({ ...shift, slot: shift.slot ?? 1 }));
+      const requests = new Map<string, AttendanceRequest>();
+      for (const request of data.attendanceRequests) {
+        const id = request.id.includes('~') ? request.id : assignmentKey(request.userId, request.date);
+        if (!requests.has(id)) requests.set(id, { ...request, id });
+      }
+      data.attendanceRequests = [...requests.values()];
+      return data;
+    }
+  } catch { /* Start clean. */ }
   return seed();
 }
 export function demoClient(): Client {
@@ -87,16 +112,21 @@ export function demoClient(): Client {
     save();
   };
   const work = () => {
-    const dates = workDates(now());
-    const assignments = data.assignments.filter(x => x.userId === user().id && dates.includes(x.date)).sort((a, b) => a.date.localeCompare(b.date));
+    const time = now();
+    const dates = workDates(time);
+    const assignments = data.assignments.filter(x => x.userId === user().id && dates.includes(x.date));
     const records = data.attendance.filter(x => x.userId === user().id && dates.includes(x.date));
-    return { assignments, records, ...chooseAction(assignments, records, now()) };
+    return { assignments, records, ...chooseAction(assignments, records, time) };
   };
   const network = () => data.networks.find(n => n.enabled && (n.cidr === data.sourceIp || n.cidr === data.sourceIp + '/32')) ?? null;
   const access = () => data.devices.find(d => d.userId === user().id && d.state === 'active');
-  const addAdjustment = (uid: string, input: Omit<AttendanceRequest, 'id' | 'userId' | 'createdAt' | 'status'>) => {
-    const shift = data.assignments.find(x => x.userId === uid && x.date === input.date);
-    if (!shift) throw new UIError('Chưa phân ca cho ngày này.');
+  const adjustmentShift = (uid: string, assignmentId: string, input: Pick<Attendance, 'checkIn' | 'checkOut'>) => {
+    const shift = data.assignments.find(x => x.id === assignmentId && x.userId === uid);
+    if (!shift || !requestedTimesFit(shift, input.checkIn, input.checkOut, now())) throw new UIError('Không có ca phù hợp với thời gian yêu cầu.');
+    return shift;
+  };
+  const addAdjustment = (uid: string, assignmentId: string, input: Pick<AttendanceRequest, 'checkIn' | 'checkOut' | 'reason'>) => {
+    const shift = adjustmentShift(uid, assignmentId, input);
     const row = calculate(shift, input.checkIn, input.checkOut, true);
     data.attendance = [...data.attendance.filter(x => x.id !== row.id), row];
     addAudit('attendance.adjusted', row.id, input.reason);
@@ -113,25 +143,36 @@ export function demoClient(): Client {
       return session as T;
     }
     const inRange = (date: string) => date >= (path.searchParams.get('from') ?? '') && date <= (path.searchParams.get('to') ?? '9999');
+    const attendanceInRange = (uid?: string) => {
+      const scope = (row: { userId: string }) => !uid || row.userId === uid;
+      const to = path.searchParams.get('to');
+      const lookahead = to ? dayOffset(to, 2) : undefined;
+      const shifts = data.assignments.filter(row => scope(row) && (inRange(row.date) || (to && lookahead && row.date > to && row.date <= lookahead)));
+      const records = data.attendance.filter(row => scope(row) && inRange(row.date));
+      return { records: recordsWithMissingOut(records, shifts, now()), assignments: shifts.filter(row => inRange(row.date)) };
+    };
     if (path.pathname === '/employee/home') return work() as T;
     if (path.pathname === '/employee/history') return {
-      records: data.attendance.filter(r => r.userId === user().id && inRange(r.date)),
-      assignments: data.assignments.filter(r => r.userId === user().id && inRange(r.date)),
+      ...attendanceInRange(user().id),
       requests: data.attendanceRequests.filter(r => r.userId === user().id),
     } as T;
     if (path.pathname === '/employee/adjustments') {
-      const draft = input as unknown as AttendanceRequest;
-      if (!data.assignments.some(a => a.userId === user().id && a.date === draft.date)) throw new UIError('Không có ca phù hợp với ngày này.');
-      if (data.attendanceRequests.some(r => r.userId === user().id && r.date === draft.date && r.status === 'pending')) throw new UIError('Ca này đã có yêu cầu đang chờ.');
-      const request: AttendanceRequest = { ...draft, id: createId(), userId: user().id, createdAt: now(), status: 'pending' };
-      data.attendanceRequests.unshift(request);
+      const parsed = adjustmentForm.safeParse(input);
+      if (!parsed.success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
+      const { assignmentId, ...draft } = parsed.data;
+      const shift = adjustmentShift(user().id, assignmentId, draft);
+      if (data.attendanceRequests.some(r => r.id === assignmentId && r.status === 'pending')) throw new UIError('Ca này đã có yêu cầu đang chờ.');
+      const request: AttendanceRequest = { ...draft, id: assignmentId, date: shift.date, userId: user().id, createdAt: now(), status: 'pending' };
+      data.attendanceRequests = [request, ...data.attendanceRequests.filter(r => r.id !== assignmentId)];
       addAudit('attendance.requested', request.id);
       return request as T;
     }
     const [, scope, collection, id, operation] = path.pathname.split('/');
     if (role !== 'admin' || scope !== 'admin') throw new UIError('Cần quyền quản trị.');
-    if (collection === 'snapshot') return structuredClone({ ...data,
-      attendance: data.attendance.filter(x => inRange(x.date)), assignments: data.assignments.filter(x => inRange(x.date)) }) as T;
+    if (collection === 'snapshot') {
+      const { records, assignments } = attendanceInRange();
+      return structuredClone({ ...data, attendance: records, assignments }) as T;
+    }
     if (collection === 'audit') return data.audits.filter(row => inRange(workDate(row.at))) as T;
     if (collection === 'network' && id === 'test') return { ip: data.sourceIp, match: network() } as T;
     if (collection === 'employees') {
@@ -163,20 +204,34 @@ export function demoClient(): Client {
       data.shifts = [...data.shifts.filter(x => x.id !== row.id), row];
     } else if (collection === 'assignments') {
       if (method === 'DELETE') {
+        if (!data.assignments.some(x => x.id === id)) throw new UIError('Không tìm thấy ca làm việc.');
         if (data.attendance.some(x => x.id === id)) throw new UIError('Ca đã có bản ghi chấm công.');
         data.assignments = data.assignments.filter(x => x.id !== id);
       } else {
-        const shift = data.shifts.find(x => x.id === input.shiftId);
+        const parsed = assignmentForm.safeParse(input);
+        if (!parsed.success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
+        const { userId, date, slot, shiftId } = parsed.data;
+        const staff = data.staff.find(x => x.id === userId);
+        if (staff?.role !== 'employee' || !staff.enabled) throw new UIError('Chỉ phân ca cho nhân viên đang hoạt động.');
+        const shift = data.shifts.find(x => x.id === shiftId);
         if (!shift) throw new UIError('Cần chọn ca làm việc.');
-        const row = assignmentFor(shift, String(input.userId), String(input.date));
+        const row = assignmentFor(shift, userId, date, slot);
         if (data.attendance.some(x => x.id === row.id)) throw new UIError('Ca đã có bản ghi chấm công.');
+        const existing = data.assignments.some(other => other.id === row.id);
+        if (existing && parsed.data.createOnly) throw new UIError('Thứ tự ca này đã có lịch. Chọn ca khác hoặc sửa lịch đã phân.');
+        if (data.assignments.some(other => overlapsAssignment(row, other))) throw new UIError('Ca làm bị trùng thời gian.');
         data.assignments = [...data.assignments.filter(x => x.id !== row.id), row];
+        addAudit(existing ? 'shift.reassigned' : 'shift.assigned', row.id, row.name);
+        return row as T;
       }
-    } else if (collection === 'attendance' && id) return addAdjustment(id, input as unknown as AttendanceRequest) as T;
-    else if (collection === 'attendance-requests') {
+    } else if (collection === 'attendance' && id) {
+      const parsed = adjustmentForm.safeParse(input);
+      if (!parsed.success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
+      return addAdjustment(id, parsed.data.assignmentId, parsed.data) as T;
+    } else if (collection === 'attendance-requests') {
       const request = data.attendanceRequests.find(x => x.id === id);
       if (!request || request.status !== 'pending') throw new UIError('Yêu cầu đã được xử lý.');
-      if (input.approve) addAdjustment(request.userId, request);
+      if (input.approve) addAdjustment(request.userId, request.id, request);
       request.status = input.approve ? 'approved' : 'rejected';
       request.decisionReason = String(input.reason);
       request.decidedAt = now();
@@ -207,10 +262,16 @@ export function demoClient(): Client {
       const current = work();
       if (!current.currentAssignment || current.action !== action) throw new UIError('Ca hiện tại không hỗ trợ thao tác này.');
       const shift = current.currentAssignment;
-      const prior = data.attendance.find(r => r.id === assignmentKey(user().id, shift.date));
-      const row = calculate(shift, action === 'in' ? now() : prior?.checkIn ?? now(), action === 'out' ? now() : null);
+      const prior = current.records.find(r => r.assignmentId === shift.id);
+      const time = now();
+      const row = calculate(shift, action === 'in' ? time : prior?.checkIn ?? time, action === 'out' ? time : null, prior?.adjusted);
+      if (action === 'in') {
+        const missed = new Set(missedCheckouts(current.records, shift, time).map(r => r.id));
+        data.attendance = data.attendance.map(r => missed.has(r.id) ? { ...r, missingOut: true } : r);
+        for (const id of missed) addAudit('attendance.missing_out', id, shift.id);
+      }
       data.attendance = [...data.attendance.filter(r => r.id !== row.id), row];
-      addAudit('attendance.' + action, row.id, workDate(now()));
+      addAudit('attendance.' + action, row.id, workDate(time));
       return row;
     },
   };

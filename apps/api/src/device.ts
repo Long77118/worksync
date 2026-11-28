@@ -3,7 +3,7 @@ import {
 } from '@simplewebauthn/server';
 import type { z } from 'zod';
 import type { Action, DeviceRequest, DeviceView, Session, User, Settings } from '../../../packages/types';
-import { calculate } from '../../../packages/shared/attendance';
+import { calculate, missedCheckouts } from '../../../packages/shared/attendance';
 import type { enrollOptions, enrollFinish, punchFinish } from '../../../packages/validation';
 import { fingerprint, deviceSecret, id } from '../../../packages/validation';
 import { type Actor } from './identity';
@@ -206,12 +206,18 @@ export async function punch(env: Env, db: Database, actor: Actor, binding: Proof
     if (!verified.verified || verified.authenticationInfo.credentialDeviceType !== device.credentialType) {
       throw denied('Passkey không khớp thông tin đăng ký.');
     }
-    const previous = status.records.find(r => r.id === shift.id);
+    const previous = status.records.find(r => r.assignmentId === shift.id);
     const record = calculate(shift, challenge.kind === 'in' ? now : must(previous).checkIn, challenge.kind === 'out' ? now : null, previous?.adjusted);
     const fp = must(binding).fingerprintHash;
     const updateSignal = !device.fingerprintHash || (device.fingerprintUntil ?? '') <= now;
     const matches = updateSignal ? await tx.query<Device>('devices', { filters: [eq('fingerprintHash', fp)] }) : [];
     const collision = device.collision || matches.some(x => x.userId !== user.id && (x.fingerprintUntil ?? '') > now);
+    if (challenge.kind === 'in') {
+      for (const missed of missedCheckouts(status.records, shift, now)) {
+        tx.set('attendance/' + missed.id, { ...missed, missingOut: true });
+        audit(tx, user.id, 'attendance.missing_out', missed.id, shift.id, now);
+      }
+    }
     tx.set('attendance/' + record.id, record, challenge.kind === 'in');
     tx.set(credentialPath(stored.id), { ...stored, counter: verified.authenticationInfo.newCounter });
     tx.set(devicePath(device.id), {

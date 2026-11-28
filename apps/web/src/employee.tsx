@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, CalendarDays, ChevronLeft, ChevronRight, Clock3, Fingerprint, LogIn, LogOut, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
 import type { Assignment, Attendance, AttendanceRequest, EmployeeHome, Session } from '../../../packages/types';
-import { dayOffset, duration, MINUTE, workDate } from '../../../packages/shared/attendance';
+import { chooseAction, dayOffset, duration, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
 import { errorText, type Client, UIError } from './client';
 import { adjustmentFields, adjustmentInput } from './admin';
 import { Status, statusFor } from './overview';
-import { asText, Avatar, Badge, dd, hm, hms, Loading, longDate, type ModalContent, Notice, PageTitle, queryDays, Table, ValidationMark } from './ui';
+import { asText, Avatar, Badge, dd, hm, hms, Loading, longDate, type ModalContent, Notice, PageTitle, queryDays, shiftLabel, Table, ValidationMark } from './ui';
 
 export const employeeTitle: Record<string, string> = { home: 'Trang chủ', history: 'Lịch sử', myDevice: 'Thiết bị', profile: 'Hồ sơ' };
 interface Props {
@@ -13,7 +13,7 @@ interface Props {
   refresh(): void; open(content: ModalContent): void; notify(message: string, error?: boolean): void;
   theme: string; setTheme(theme: string): void;
 }
-function LiveClock({ server }: { server: string }) {
+function useServerClock(server: string) {
   const [time, setTime] = useState(() => Date.parse(server));
   useEffect(() => {
     const ref = performance.now();
@@ -22,31 +22,23 @@ function LiveClock({ server }: { server: string }) {
     const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
   }, [server]);
-  return <time>{hms(time)}</time>;
-}
-function Worked({ row, server }: { row?: Attendance; server: string }) {
-  const [minutes, setMinutes] = useState(0);
-  const start = row?.checkIn;
-  const total = row?.workedMinutes;
-  const closed = Boolean(row?.checkOut);
-  useEffect(() => {
-    if (!start || closed) return;
-    const ref = performance.now();
-    const update = () => setMinutes(Math.max(0, Math.floor((Date.parse(server) + performance.now() - ref - Date.parse(start)) / MINUTE)));
-    update();
-    const timer = window.setInterval(update, 15000);
-    return () => window.clearInterval(timer);
-  }, [server, start, closed]);
-  return <b>{duration(closed ? total ?? 0 : start ? minutes : 0)}</b>;
+  return time;
 }
 function Home({ client, session, home, online, notify, refresh }: Props) {
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<(() => Promise<Attendance>)>();
-  const action = home?.action;
-  useEffect(() => { setConfirmation(undefined); }, [action, online, session.now]);
+  const clock = useServerClock(session.now);
+  const now = new Date(clock).toISOString();
+  const state = home && chooseAction(home.assignments, home.records, now);
+  const action = state?.action;
+  const shift = state?.currentAssignment;
+  useEffect(() => { setConfirmation(undefined); }, [action, shift?.id, online, session.now]);
   if (!home) return <Loading />;
-  const shift = home.currentAssignment;
-  const row = home.records.find(r => r.id === shift?.id);
+  const row = home.records.find(r => r.assignmentId === shift?.id);
+  const minutes = row && action === 'out' ? Math.max(0, Math.floor((clock - workedFrom(row)) / MINUTE)) : row?.workedMinutes ?? 0;
+  const today = workDate(now);
+  const todayIds = new Set(home.assignments.filter(a => a.date === today).map(a => a.id));
+  const todayMinutes = home.records.reduce((total, record) => total + (todayIds.has(record.assignmentId) ? record.workedMinutes : 0), 0);
   async function recordTime() {
     if (!action) return;
     setBusy(true);
@@ -65,9 +57,9 @@ function Home({ client, session, home, online, notify, refresh }: Props) {
     refresh();
   }
   return <>
-    <PageTitle title={'Xin chào, ' + session.user.name.split(' ').at(-1) + '!'} subtitle={longDate(session.now)} />
+    <PageTitle title={'Xin chào, ' + session.user.name.split(' ').at(-1) + '!'} subtitle={longDate(now)} />
     <section className="employee-clock">
-      <span className="clock-icon"><Clock3 size={25} /></span><LiveClock server={session.now} /><span>Giờ Việt Nam</span>
+      <span className="clock-icon"><Clock3 size={25} /></span><time>{hms(clock)}</time><span>Giờ Việt Nam</span>
       <div className="clock-shift"><CalendarDays size={18} />{shift ? shift.name + ' · ' + hm(shift.startsAt) + ' – ' + hm(shift.endsAt)
         + (workDate(shift.startsAt) !== workDate(shift.endsAt) ? ' hôm sau' : '') : 'Hôm nay chưa có ca được phân'}</div>
     </section>
@@ -81,12 +73,14 @@ function Home({ client, session, home, online, notify, refresh }: Props) {
       </div>
       {!session.networkAllowed && <p className="card-note">Kết nối mạng đã được duyệt, sau đó nhấn nút làm mới ở phía trên.</p>}
     </section>
-    <section className="card employee-card"><div className="card-head"><div><h2>Ca làm hôm nay</h2><p>{shift ? shift.name : 'Chưa có ca làm'}</p></div>{shift && <Status code={statusFor(shift, row, session.now)} />}</div>
-      <div className="employee-times"><div><span>Giờ vào</span><b>{hm(row?.checkIn)}</b></div><div><span>Giờ ra</span><b>{hm(row?.checkOut)}</b></div><div><span>Giờ đã làm</span><Worked row={row} server={session.now} /></div></div>
+    <section className="card employee-card"><div className="card-head"><div><h2>Ca chấm công</h2><p>{shift ? shiftLabel(shift) : 'Chưa có ca làm'}</p></div>
+      {shift && <Status code={statusFor(shift, row, now, home.assignments)} />}</div>
+      <div className="employee-times"><div><span>Giờ vào</span><b>{hm(row?.checkIn)}</b></div><div><span>Giờ ra</span><b>{hm(row?.checkOut)}</b></div><div><span>Giờ đã làm trong ca</span><b>{duration(minutes)}</b></div></div>
       {action ? <button className="button primary punch" disabled={!online || !session.networkAllowed || busy} onClick={() => void recordTime()}>
         {busy ? <Fingerprint size={22} className="pulse" /> : action === 'out' ? <LogOut size={20} /> : <LogIn size={20} />}
         {busy ? 'Đang xác minh…' : confirmation ? 'Xác minh passkey' : action === 'out' ? 'Chấm công ra ca' : 'Chấm công vào ca'}</button> :
         <div className="card-note">{row?.checkOut ? 'Bạn đã hoàn tất ca.' : 'Chưa đến thời gian chấm công hoặc ca đã kết thúc.'}</div>}
+      {todayIds.size > 0 && <div className="card-note">Tổng giờ các ca đã hoàn tất hôm nay · <b>{duration(todayMinutes)}</b></div>}
     </section>
   </>;
 }
@@ -117,21 +111,33 @@ function HistoryPage({ client, session, open, refresh }: Props) {
   }, [client, from, to, session.now, retry, refresh]);
   const monday = (new Date(from + 'T00:00:00Z').getUTCDay() + 6) % 7;
   const rows = data?.records ?? [];
-  const byId = new Map(rows.map(r => [r.id, r]));
-  const adjust = (date: string, row?: Attendance) => open({
+  const byId = new Map(rows.map(r => [r.assignmentId, r]));
+  const assignments = data?.assignments ?? [];
+  const byAssignment = new Map(assignments.map(shift => [shift.id, shift]));
+  const dayRecords = new Map<string, Attendance[]>();
+  for (const shift of assignments) {
+    const row = byId.get(shift.id);
+    if (!row) continue;
+    const records = dayRecords.get(shift.date) ?? [];
+    records.push(row);
+    dayRecords.set(shift.date, records);
+  }
+  const shown = assignments.filter(shift => !selected || shift.date === selected)
+    .sort((a, b) => b.date.localeCompare(a.date) || a.startsAt.localeCompare(b.startsAt));
+  const adjust = (shifts: Assignment[], row?: Attendance) => open({
     title: 'Yêu cầu điều chỉnh bảng công', submit: 'Gửi yêu cầu',
     note: 'Quản trị viên sẽ xem xét lý do và giờ vào, ra ca bạn đề xuất.',
-    fields: adjustmentFields(date, row),
+    fields: adjustmentFields(shifts.map(shift => ({ value: shift.id, label: dd(shift.date) + ' · ' + shiftLabel(shift) })), row),
     run: async form => { await client.call('/employee/adjustments', 'POST', adjustmentInput(form)); },
   });
   function selectMonth(delta: number) { setMonth(moveMonth(month, delta)); setSelected(''); setError(''); setData(undefined); }
   return <>
-    <PageTitle title="Lịch sử chấm công" subtitle="Xem các ca làm và tổng số giờ theo tháng."><button className="button primary" onClick={() => adjust(selected || today)}>Yêu cầu điều chỉnh</button></PageTitle>
+    <PageTitle title="Lịch sử chấm công" subtitle="Xem các ca làm và tổng số giờ theo tháng."><button className="button primary" disabled={!shown.length} onClick={() => adjust(shown)}>Yêu cầu điều chỉnh</button></PageTitle>
     {error && <Notice>{error} <button className="link-button" onClick={() => setRetry(i => i + 1)}>Thử lại</button></Notice>}
     {!data && !error && <Loading />}
     {data && <>
       <div className="history-stats">{[
-        ['Giờ đã làm', duration(rows.reduce((s, r) => s + r.workedMinutes, 0))], ['Ngày đi làm', String(rows.length)],
+        ['Giờ đã làm', duration(rows.reduce((s, r) => s + r.workedMinutes, 0))], ['Ngày đi làm', String(dayRecords.size)],
         ['Lần đi trễ', String(rows.filter(r => r.lateMinutes).length)], ['Lần về sớm', String(rows.filter(r => r.earlyMinutes).length)],
       ].map(([label, value]) => <div key={label} className="card history-metric"><span>{label}</span><b>{value}</b></div>)}</div>
       <section className="card employee-card"><div className="card-head"><h2>Tháng {month.slice(5)}/{month.slice(0, 4)}</h2><div className="inline-actions">
@@ -142,23 +148,28 @@ function HistoryPage({ client, session, open, refresh }: Props) {
         {Array.from({ length: monday }, (_, i) => <span key={'pad' + i} />)}
         {Array.from({ length: Number(to.slice(-2)) }, (_, i) => {
           const day = dayOffset(from, i);
-          const row = rows.find(r => r.date === day);
-          return <button key={day} aria-pressed={day === selected} aria-label={dd(day) + (row ? ', đã vào ca' : '')}
+          const records = dayRecords.get(day);
+          return <button key={day} aria-pressed={day === selected} aria-label={dd(day) + (records ? ', đã vào ' + records.length + ' ca' : '')}
             className={day === today ? 'today' : ''} onClick={() => setSelected(selected === day ? '' : day)}>
-            {i + 1}<i className={row ? (row.lateMinutes ? 'late-dot' : 'work-dot') : ''} /></button>;
+            {i + 1}<i className={records ? (records.some(row => row.lateMinutes) ? 'late-dot' : 'work-dot') : ''} /></button>;
         })}</div></section>
-      <section className="card employee-card"><div className="card-head"><h2>{selected ? 'Ngày ' + dd(selected) : 'Ca làm trong tháng'}</h2></div>
-        <Table headers={['Ngày / Ca', 'Giờ vào', 'Giờ ra', 'Trạng thái', 'Yêu cầu']} rows={data.assignments.filter(r => !selected || r.date === selected).reverse().map(shift => {
+      <section className="card employee-card"><div className="card-head"><div><h2>{selected ? 'Ngày ' + dd(selected) : 'Ca làm trong tháng'}</h2>
+        {selected && <p>Tổng giờ đã làm · {duration((dayRecords.get(selected) ?? []).reduce((total, row) => total + row.workedMinutes, 0))}</p>}</div></div>
+        <Table headers={['Ngày / Ca', 'Giờ vào', 'Giờ ra', 'Trạng thái', 'Yêu cầu']} rows={shown.map(shift => {
           const row = byId.get(shift.id);
-          return { key: shift.id, cells: [<div className="stack-cell"><b>{dd(shift.date)}</b><small>{shift.name}</small></div>,
+          return { key: shift.id, cells: [<div className="stack-cell"><b>{dd(shift.date)}</b><small>{shiftLabel(shift)}</small></div>,
             hm(row?.checkIn), hm(row?.checkOut), <Status code={statusFor(shift, row, session.now)} />,
-            <button className="link-button" onClick={() => adjust(shift.date, row)}>Điều chỉnh</button>] };
+            <button className="link-button" onClick={() => adjust([shift], row)}>Điều chỉnh</button>] };
         })} /></section>
       {data.requests.length > 0 && <section className="card employee-card"><div className="card-head"><h2>Yêu cầu của bạn</h2></div>
-        <Table headers={['Ngày công', 'Lý do', 'Kết quả']} rows={data.requests.map(row => ({ key: row.id, cells: [dd(row.date), row.reason,
-          <div className="stack-cell"><Badge tone={row.status === 'pending' ? 'amber' : row.status === 'approved' ? 'green' : 'rose'}>
-            {row.status === 'pending' ? 'Chờ duyệt' : row.status === 'approved' ? 'Đã duyệt' : 'Từ chối'}</Badge>{row.decisionReason && <small>{row.decisionReason}</small>}</div>,
-        ] }))} /></section>}
+        <Table headers={['Ngày / Ca', 'Lý do', 'Kết quả']} rows={data.requests.map(row => {
+          const shift = byAssignment.get(row.id);
+          return { key: row.id, cells: [
+            <div className="stack-cell"><b>{dd(row.date)}</b><small>{shift ? shiftLabel(shift) : row.id}</small></div>, row.reason,
+            <div className="stack-cell"><Badge tone={row.status === 'pending' ? 'amber' : row.status === 'approved' ? 'green' : 'rose'}>
+              {row.status === 'pending' ? 'Chờ duyệt' : row.status === 'approved' ? 'Đã duyệt' : 'Từ chối'}</Badge>{row.decisionReason && <small>{row.decisionReason}</small>}</div>,
+          ] };
+        })} /></section>}
     </>}
   </>;
 }

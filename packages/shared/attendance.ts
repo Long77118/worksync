@@ -18,16 +18,24 @@ export const workDates = (now: string) => {
   const today = workDate(now);
   return [-2, -1, 0, 1].map(offset => dayOffset(today, offset));
 };
-export const assignmentKey = (userId: string, date: string) => userId + '~' + date;
+export const assignmentSlots = [1, 2, 3] as const;
+export const assignmentKey = (userId: string, date: string, slot = 1) =>
+  userId + '~' + date + (slot >= 2 ? '~' + slot : '');
 export const instant = (date: string, time: string) => new Date(date + 'T' + time + ':00+07:00').toISOString();
-export function assignmentFor(shift: Shift, userId: string, date: string): Assignment {
+export function assignmentFor(shift: Shift, userId: string, date: string, slot = 1): Assignment {
   const endDate = shift.end <= shift.start ? dayOffset(date, 1) : date;
   return {
-    id: assignmentKey(userId, date), userId, shiftId: shift.id, date, name: shift.name,
+    id: assignmentKey(userId, date, slot), userId, shiftId: shift.id, date, slot, name: shift.name,
     startsAt: instant(date, shift.start), endsAt: instant(endDate, shift.end), graceMinutes: shift.graceMinutes,
   };
 }
+export function overlapsAssignment(assignment: Assignment, other: Assignment) {
+  return assignment.userId === other.userId && assignment.id !== other.id
+    && assignment.startsAt < other.endsAt && other.startsAt < assignment.endsAt;
+}
 const minuteDelta = (a: string, b: string) => Math.max(0, Math.floor((Date.parse(a) - Date.parse(b)) / MINUTE));
+export const workedFrom = (row: Pick<Attendance, 'checkIn' | 'startsAt'>) =>
+  Math.max(Date.parse(row.checkIn), Date.parse(row.startsAt));
 export function calculate(shift: Assignment, checkIn: string, checkOut: string | null, adjusted = false): Attendance {
   const late = Date.parse(checkIn) > Date.parse(shift.startsAt) + shift.graceMinutes * MINUTE;
   return {
@@ -37,29 +45,59 @@ export function calculate(shift: Assignment, checkIn: string, checkOut: string |
     lateMinutes: late ? Math.max(1, minuteDelta(checkIn, shift.startsAt)) : 0,
     earlyMinutes: checkOut ? minuteDelta(shift.endsAt, checkOut) : 0,
     overtimeMinutes: checkOut ? minuteDelta(checkOut, shift.endsAt) : 0,
-    workedMinutes: checkOut ? minuteDelta(checkOut, checkIn) : 0,
+    workedMinutes: checkOut ? Math.max(0, Math.floor((Date.parse(checkOut) - workedFrom({ checkIn, startsAt: shift.startsAt })) / MINUTE)) : 0,
   };
+}
+const checkInOpens = (shift: Assignment) => Date.parse(shift.startsAt) - 60 * MINUTE;
+const checkOutCloses = (endsAt: string) => Date.parse(endsAt) + 240 * MINUTE;
+function checkoutSuperseded(row: Attendance, next: Assignment, epoch: number) {
+  return row.userId === next.userId && next.startsAt >= row.endsAt
+    && epoch > Date.parse(row.endsAt) && epoch >= checkInOpens(next);
+}
+export function missedCheckouts(rows: Attendance[], next: Assignment, now: string) {
+  const epoch = Date.parse(now);
+  return rows.filter(row => !row.checkOut && !row.missingOut
+    && epoch >= Date.parse(row.checkIn) && epoch <= checkOutCloses(row.endsAt) && checkoutSuperseded(row, next, epoch));
 }
 export function chooseAction(assignments: Assignment[], rows: Attendance[], now: string):
 { action: Action | null; currentAssignment: Assignment | null } {
   const epoch = Date.parse(now);
-  const fourHours = 240 * MINUTE;
-  const stored = new Map(rows.map(row => [row.id, row]));
-  for (const shift of assignments) {
+  const ordered = [...assignments].sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+  const stored = new Map(rows.map(row => [row.assignmentId, row]));
+  for (const shift of ordered) {
     const row = stored.get(shift.id);
-    if (row && !row.checkOut && epoch >= Date.parse(row.checkIn) && epoch <= Date.parse(shift.endsAt) + fourHours) {
+    if (row && epoch >= Date.parse(row.checkIn) && recordStatus(row, shift, now, ordered) === 'working') {
       return { action: 'out', currentAssignment: shift };
     }
   }
-  const shift = [...assignments].reverse().find(a => !stored.has(a.id)
-    && epoch >= Date.parse(a.startsAt) - 60 * MINUTE && epoch < Date.parse(a.endsAt));
+  const shift = ordered.find(a => !stored.has(a.id) && epoch >= checkInOpens(a) && epoch < Date.parse(a.endsAt));
   if (shift) return { action: 'in', currentAssignment: shift };
-  return { action: null, currentAssignment: [...assignments].reverse().find(a => a.date === workDate(now)) ?? null };
+  const today = workDate(now);
+  const todayShifts = ordered.filter(a => a.date === today);
+  return { action: null, currentAssignment: todayShifts.find(a => a.startsAt > now) ?? todayShifts.at(-1) ?? null };
 }
-export function recordStatus(row: Attendance | undefined, shift: Assignment, now: string) {
+export function recordStatus(row: Attendance | undefined, shift: Assignment, now: string, assignments: Assignment[] = []) {
   if (row?.checkOut) return 'closed';
-  if (row) return Date.parse(now) > Date.parse(shift.endsAt) + 240 * MINUTE ? 'missing-out' : 'working';
+  if (row) {
+    const epoch = Date.parse(now);
+    return row.missingOut || epoch > checkOutCloses(shift.endsAt) || assignments.some(next => checkoutSuperseded(row, next, epoch))
+      ? 'missing-out' : 'working';
+  }
   return now >= shift.endsAt ? 'missing-in' : 'scheduled';
+}
+export function recordsWithMissingOut(records: Attendance[], schedule: Assignment[], now: string) {
+  const byUser = new Map<string, Assignment[]>();
+  const epoch = Date.parse(now);
+  for (const shift of schedule) {
+    if (checkInOpens(shift) > epoch) continue;
+    const shifts = byUser.get(shift.userId) ?? [];
+    shifts.push(shift);
+    byUser.set(shift.userId, shifts);
+  }
+  return records.map(row => !row.checkOut && !row.missingOut
+    && epoch <= checkOutCloses(row.endsAt)
+    && byUser.get(row.userId)?.some(next => checkoutSuperseded(row, next, epoch))
+    ? { ...row, missingOut: true } : row);
 }
 export function requestedTimesFit(shift: Assignment, checkIn: string, checkOut: string | null, now: string) {
   const start = Date.parse(shift.startsAt);

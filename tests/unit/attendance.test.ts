@@ -1,13 +1,43 @@
 import { describe, expect, it } from 'vitest';
-import { assignmentFor, calculate, chooseAction, instant, recordStatus, requestedTimesFit, workDate, workDates } from '../../packages/shared/attendance';
+import { assignmentFor, assignmentKey, calculate, chooseAction, instant, recordStatus, requestedTimesFit, workDate, workDates } from '../../packages/shared/attendance';
+import { assignmentForm } from '../../packages/validation';
 import { matchNetwork, normalizeCidr, sourceIp } from '../../apps/api/src/network';
 import type { Env } from '../../apps/api/src/models';
-import { workbook } from '../../apps/web/src/excel';
+import { timesheetRows, workbook } from '../../apps/web/src/excel';
 import { strFromU8, unzipSync } from 'fflate';
 
 const day = '2026-11-27';
 const shift = { id: 'night', name: 'Ca đêm', start: '22:00', end: '06:00', graceMinutes: 5 };
 describe('Quy tắc ca làm', () => {
+  it('giữ khóa ca 1 và chấp nhận tối đa ba ca', () => {
+    const input = { userId: 'u1', date: day, shiftId: 'night' };
+    expect(assignmentKey('u1', day)).toBe('u1~' + day);
+    expect(assignmentForm.parse(input).slot).toBe(1);
+    for (const slot of [2, 3]) {
+      expect(assignmentForm.parse({ ...input, slot }).slot).toBe(slot);
+      expect(assignmentFor(shift, 'u1', day, slot).id).toBe('u1~' + day + '~' + slot);
+    }
+    expect(assignmentForm.safeParse({ ...input, slot: 4 }).success).toBe(false);
+  });
+  it('ưu tiên ca mở cho tới khi ca đó kết thúc và ca sau mở chấm vào', () => {
+    const morning = assignmentFor({ ...shift, start: '08:00', end: '12:00' }, 'u1', day, 3);
+    const afternoon = assignmentFor({ ...shift, start: '14:00', end: '18:00' }, 'u1', day, 2);
+    const open = calculate(morning, morning.startsAt, null);
+    const assignments = [afternoon, morning];
+    expect(chooseAction(assignments, [open], instant(day, '12:59'))).toMatchObject({ action: 'out', currentAssignment: morning });
+    const nextOpens = instant(day, '13:00');
+    expect(chooseAction(assignments, [open], nextOpens)).toMatchObject({ action: 'in', currentAssignment: afternoon });
+    expect(recordStatus(open, morning, nextOpens, assignments)).toBe('missing-out');
+    expect(recordStatus(open, morning, nextOpens, [morning, { ...afternoon, userId: 'other' }])).toBe('working');
+    const nextOpen = calculate(afternoon, nextOpens, null);
+    expect(chooseAction(assignments, [open, nextOpen], instant(day, '14:00'))).toMatchObject({ action: 'out', currentAssignment: afternoon });
+  });
+  it('không tính giờ chấm vào sớm hoặc phút âm', () => {
+    const afternoon = assignmentFor({ ...shift, start: '13:00', end: '17:00' }, 'u1', day, 2);
+    const checkIn = instant(day, '12:10');
+    expect(calculate(afternoon, checkIn, afternoon.endsAt).workedMinutes).toBe(240);
+    expect(calculate(afternoon, checkIn, instant(day, '12:30')).workedMinutes).toBe(0);
+  });
   it('xác định ngày Việt Nam ở nửa đêm', () => {
     expect(workDate('2026-11-27T16:59:59Z')).toBe(day);
     expect(workDate('2026-11-27T17:00:00Z')).toBe('2026-11-28');
@@ -70,5 +100,25 @@ it('đóng gói Excel với ô văn bản và giờ tính theo số', () => {
   expect(sheet).toContain('=Linh &amp; Bình</t>');
   expect(sheet).toContain('<c r="F2"><v>480</v></c>');
   expect(sheet).not.toContain('<f>');
+});
+it('xuất từng ca và ghi tổng phút của người trong ngày đúng một lần', () => {
+  const morning = assignmentFor({ ...shift, name: 'Sáng', start: '08:00', end: '12:00' }, 'u1', day);
+  const afternoon = assignmentFor({ ...shift, name: 'Chiều', start: '13:00', end: '18:00' }, 'u1', day, 2);
+  const other = assignmentFor(shift, 'u2', day);
+  const records = [
+    calculate(afternoon, instant(day, '12:35'), afternoon.endsAt),
+    calculate(other, other.startsAt, other.endsAt),
+    calculate(morning, morning.startsAt, morning.endsAt),
+  ];
+  const entries = [morning, afternoon, other].map(shift => ({ shift, status: 'Đã ra ca' }));
+  const files = unzipSync(workbook(timesheetRows(entries, records, uid => uid)));
+  const sheet = strFromU8(files['xl/worksheets/sheet1.xml']);
+  expect(sheet).toContain('Ca 1 · Sáng');
+  expect(sheet).toContain('Ca 2 · Chiều');
+  expect(sheet).toContain('<c r="F2"><v>240</v></c>');
+  expect(sheet).toContain('<c r="F3"><v>300</v></c>');
+  expect(sheet).toContain('<c r="K2"><v>540</v></c>');
+  expect(sheet).toContain('<c r="K3" t="inlineStr">');
+  expect(sheet).toContain('<c r="K4"><v>480</v></c>');
 });
 

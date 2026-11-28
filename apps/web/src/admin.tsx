@@ -3,12 +3,12 @@ import { CalendarDays, Download, ListFilter, Pencil, Plus, Search, ShieldCheck, 
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, Network, Session, Shift, User,
 } from '../../../packages/types';
-import { dayOffset, duration, workDate } from '../../../packages/shared/attendance';
+import { assignmentSlots, dayOffset, duration, workDate } from '../../../packages/shared/attendance';
 import type { Client } from './client';
-import { errorText } from './client';
-import { saveWorkbook } from './excel';
+import { errorText, UIError } from './client';
+import { saveWorkbook, timesheetRows } from './excel';
 import { auditLabel, Overview, Person, personName, Status, statusFor, statusLabel } from './overview';
-import { asText, Badge, dd, hm, localTime, type ModalContent, type Field, Notice, PageTitle, queryDays, Table } from './ui';
+import { asText, Badge, dd, hm, localTime, type ModalContent, type Field, Notice, PageTitle, queryDays, shiftLabel, Table } from './ui';
 
 export const adminTitle: Record<string, string> = {
   overview: 'Tổng quan', employees: 'Nhân viên', attendance: 'Chấm công', devices: 'Thiết bị', networks: 'Mạng làm việc',
@@ -125,12 +125,18 @@ function Shifts({ client, data, open, session, range, setRange }: Props) {
   });
   const assign = (a?: Assignment) => open({
     title: a ? 'Cập nhật phân ca' : 'Phân ca cho nhân viên',
-    fields: [{ name: 'userId', label: 'Nhân viên', options: employeeOptions(data.staff.filter(u => u.enabled)), value: a?.userId },
-      { name: 'date', label: 'Ngày bắt đầu ca', type: 'date', value: a?.date ?? date },
+    note: a ? personName(data.staff, a.userId) + ' · ' + dd(a.date) + ' · ' + shiftLabel(a) : undefined,
+    fields: [...(a ? [] : [
+      { name: 'userId', label: 'Nhân viên', options: employeeOptions(data.staff.filter(u => u.enabled)) },
+      { name: 'date', label: 'Ngày bắt đầu ca', type: 'date', value: date },
+      { name: 'slot', label: 'Thứ tự ca', value: 1, options: assignmentSlots.map(slot => ({ value: String(slot), label: 'Ca ' + slot })) },
+    ]),
       { name: 'shiftId', label: 'Mẫu ca', options: data.shifts.map(s => ({ label: s.name, value: s.id })), value: a?.shiftId }],
     run: async form => {
-      const date = asText(form, 'date');
-      await client.call('/admin/assignments', 'POST', { userId: employeeId(form), date, shiftId: asText(form, 'shiftId') });
+      const date = a?.date ?? asText(form, 'date');
+      const userId = a?.userId ?? employeeId(form);
+      const slot = a ? a.slot ?? 1 : Number(asText(form, 'slot'));
+      await client.call('/admin/assignments', 'POST', { userId, date, shiftId: asText(form, 'shiftId'), slot, createOnly: !a });
       selectDate(date);
     },
   });
@@ -151,7 +157,7 @@ function Shifts({ client, data, open, session, range, setRange }: Props) {
     </EditSection>
     <EditSection title="Lịch đã phân" action={<input type="date" aria-label="Ngày làm việc" value={date} onChange={event => selectDate(event.target.value)} />}>
       <Table headers={['Nhân viên', 'Ca làm việc', 'Bắt đầu', 'Kết thúc', 'Thao tác']} rows={data.assignments.filter(a => a.date === date).map(a => ({
-        key: a.id, cells: [personName(data.staff, a.userId), a.name, hm(a.startsAt), hm(a.endsAt),
+        key: a.id, cells: [personName(data.staff, a.userId), shiftLabel(a), hm(a.startsAt), hm(a.endsAt),
           <div className="inline-actions">{editButton('Sửa ca', () => assign(a))}
             <button className="icon-button" aria-label="Gỡ ca" title="Gỡ ca" onClick={() => remove(a)}><X size={16} /></button></div>],
       }))} empty="Chưa có ca trong ngày đang chọn." />
@@ -159,14 +165,14 @@ function Shifts({ client, data, open, session, range, setRange }: Props) {
   </>;
 }
 function asDateTime(iso?: string | null) { return iso ? workDate(iso) + 'T' + hm(iso) : ''; }
-export function adjustmentFields(date: string, row?: Attendance): Field[] {
-  return [{ name: 'date', label: 'Ngày bắt đầu ca', type: 'date', value: date },
+export function adjustmentFields(options: { value: string; label: string }[], row?: Attendance): Field[] {
+  return [{ name: 'assignmentId', label: 'Ca làm việc', options, value: options.length === 1 ? options[0].value : undefined },
     { name: 'checkIn', label: 'Giờ vào ca (giờ Việt Nam)', type: 'datetime-local', value: asDateTime(row?.checkIn) },
     { name: 'checkOut', label: 'Giờ ra ca (giờ Việt Nam)', type: 'datetime-local', value: asDateTime(row?.checkOut), required: false },
     reasonField];
 }
 export const adjustmentInput = (data: FormData) => ({
-  date: asText(data, 'date'), checkIn: localTime(asText(data, 'checkIn')),
+  assignmentId: asText(data, 'assignmentId'), checkIn: localTime(asText(data, 'checkIn')),
   checkOut: asText(data, 'checkOut') ? localTime(asText(data, 'checkOut')) : null, reason: asText(data, 'reason'),
 });
 function AttendancePage({ page, data, session, range, setRange, open, client, notify }: Props) {
@@ -175,20 +181,31 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
   const [day, setDay] = useState(page === 'attendance' ? workDate(session.now) : '');
   const [month, setMonth] = useState('');
   const worksheet = page === 'timesheet';
-  const index = new Map(data.attendance.map(r => [r.id, r]));
+  const index = new Map(data.attendance.map(r => [r.assignmentId, r]));
   const rows = data.assignments.map(shift => {
     const row = index.get(shift.id);
     return { shift, row, code: statusFor(shift, row, session.now) };
   }).filter(({ shift, row, code }) => (!person || shift.userId === person)
     && (!status || code === status || (status === 'closed' && row?.checkOut) || (status === 'working' && code === 'late' && !row?.checkOut))
     && (!month || shift.date.startsWith(month)) && (!day || shift.date === day))
-    .sort((a, b) => b.shift.date.localeCompare(a.shift.date) || personName(data.staff, a.shift.userId).localeCompare(personName(data.staff, b.shift.userId), 'vi'));
-  const adjust = (shift?: Assignment, row?: Attendance) => open({
-    title: 'Điều chỉnh bảng công', submit: 'Ghi điều chỉnh',
-    fields: [{ name: 'userId', label: 'Nhân viên', value: shift?.userId, options: employeeOptions(data.staff) },
-      ...adjustmentFields(shift?.date ?? (day || range.to), row)],
-    run: async form => { await client.call('/admin/attendance/' + employeeId(form), 'PUT', adjustmentInput(form)); },
-  });
+    .sort((a, b) => b.shift.date.localeCompare(a.shift.date)
+      || personName(data.staff, a.shift.userId).localeCompare(personName(data.staff, b.shift.userId), 'vi')
+      || a.shift.startsAt.localeCompare(b.shift.startsAt));
+  const adjust = (shift?: Assignment, row?: Attendance) => {
+    const shifts = shift ? [shift] : rows.map(r => r.shift);
+    open({
+      title: 'Điều chỉnh bảng công', submit: 'Ghi điều chỉnh',
+      fields: adjustmentFields(shifts.map(a => ({
+        value: a.id, label: personName(data.staff, a.userId) + ' · ' + dd(a.date) + ' · ' + shiftLabel(a),
+      })), row),
+      run: async form => {
+        const input = adjustmentInput(form);
+        const target = shifts.find(a => a.id === input.assignmentId);
+        if (!target) throw new UIError('Hãy chọn ca làm việc cần điều chỉnh.');
+        await client.call('/admin/attendance/' + target.userId, 'PUT', input);
+      },
+    });
+  };
   function filterDay(value: string) {
     setDay(value);
     if (value && (value < range.from || value > range.to)) setRange({ from: value, to: value });
@@ -203,17 +220,15 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
   }
   function exportExcel() {
     try {
-      saveWorkbook(rows.map(({ shift, row, code }) => [
-        dd(shift.date), personName(data.staff, shift.userId), shift.name, hm(row?.checkIn), hm(row?.checkOut),
-        row?.workedMinutes ?? 0, row?.lateMinutes ?? 0, row?.earlyMinutes ?? 0, row?.overtimeMinutes ?? 0, statusLabel[code][1],
-      ]));
+      saveWorkbook(timesheetRows(rows.map(({ shift, code }) => ({ shift, status: statusLabel[code][1] })),
+        data.attendance, uid => personName(data.staff, uid)));
       notify('Đã xuất bảng công.');
     } catch (error) { notify(errorText(error), true); }
   }
   return <>
     <PageTitle title={worksheet ? 'Bảng công' : 'Chấm công'} subtitle={worksheet ? 'Đối chiếu giờ làm và xuất dữ liệu theo bộ lọc.' : 'Theo dõi các lượt vào ca, ra ca và ca thiếu chấm công.'}>
       {worksheet && <button className="button" disabled={!rows.length} onClick={exportExcel}><Download size={17} /> Xuất Excel</button>}
-      {worksheet && <button className="button primary" onClick={() => adjust()}><Pencil size={16} /> Điều chỉnh</button>}
+      {worksheet && <button className="button primary" disabled={!rows.length} onClick={() => adjust()}><Pencil size={16} /> Điều chỉnh</button>}
     </PageTitle>
     <section className="card"><div className="filters"><ListFilter size={18} aria-hidden="true" />
       <select aria-label="Lọc theo nhân viên" value={person} onChange={e => setPerson(e.target.value)}><option value="">Tất cả nhân viên</option>
@@ -230,7 +245,7 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
     <Table headers={['Nhân viên', 'Ngày', 'Ca làm', 'Giờ vào', 'Giờ ra', 'Số giờ', 'Trạng thái', ...(worksheet ? ['Thao tác'] : [])]}
       rows={rows.map(({ shift, row, code }, i) => ({
         key: shift.id, cells: [<Person user={data.staff.find(u => u.id === shift.userId)} fallback={shift.userId} index={i} />,
-          dd(shift.date), shift.name, hm(row?.checkIn), hm(row?.checkOut),
+          dd(shift.date), shiftLabel(shift), hm(row?.checkIn), hm(row?.checkOut),
           row?.checkOut ? <div className="stack-cell"><b>{duration(row.workedMinutes)}</b>{row.earlyMinutes > 0 && <small>Về sớm {row.earlyMinutes}p</small>}{row.overtimeMinutes > 0 && <small>Tăng ca {row.overtimeMinutes}p</small>}</div> : '—',
           <Status code={code} />, ...(worksheet ? [editButton('Điều chỉnh ca của ' + personName(data.staff, shift.userId), () => adjust(shift, row))] : [])],
       }))} empty="Không có ca phù hợp với bộ lọc." />
@@ -238,6 +253,7 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
   </>;
 }
 function Approvals({ client, data, open }: Props) {
+  const assignments = new Map(data.assignments.map(shift => [shift.id, shift]));
   const decision = (type: 'device' | 'attendance', row: DeviceRequest | AttendanceRequest, approve: boolean) => open({
     title: (approve ? 'Duyệt ' : 'Từ chối ') + (type === 'device' ? 'thiết bị' : 'điều chỉnh'),
     note: row.reason + (type === 'device' && approve ? ' Việc duyệt sẽ thu hồi thiết bị đang hoạt động của nhân viên.' : ''),
@@ -257,10 +273,13 @@ function Approvals({ client, data, open }: Props) {
           {device?.collision && <small className="attention">Tín hiệu trùng · xác minh với nhân viên</small>}{device?.credentialType === 'multiDevice' && <small>Passkey có thể đồng bộ</small>}</div>,
           row.reason, dd(row.createdAt), badge(row.status), controls('device', row)] };
       })} /></EditSection>
-    <EditSection title="Yêu cầu điều chỉnh bảng công"><Table headers={['Nhân viên', 'Ngày công', 'Giờ vào / ra', 'Lý do', 'Trạng thái', 'Quyết định']}
-      rows={data.attendanceRequests.map(row => ({
-        key: row.id, cells: [personName(data.staff, row.userId), dd(row.date), hm(row.checkIn) + ' / ' + hm(row.checkOut), row.reason, badge(row.status), controls('attendance', row)],
-      }))} /></EditSection>
+    <EditSection title="Yêu cầu điều chỉnh bảng công"><Table headers={['Nhân viên', 'Ngày / Ca', 'Giờ vào / ra', 'Lý do', 'Trạng thái', 'Quyết định']}
+      rows={data.attendanceRequests.map(row => {
+        const shift = assignments.get(row.id);
+        return { key: row.id, cells: [personName(data.staff, row.userId),
+          <div className="stack-cell"><b>{dd(row.date)}</b><small>{shift ? shiftLabel(shift) : row.id}</small></div>,
+          hm(row.checkIn) + ' / ' + hm(row.checkOut), row.reason, badge(row.status), controls('attendance', row)] };
+      })} /></EditSection>
   </>;
 }
 function Audit({ client, data, session, notify }: Props) {

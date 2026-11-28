@@ -5,8 +5,8 @@ import { AppError } from '../../apps/api/src/http';
 import { digest, hmac, verifyFirebase } from '../../apps/api/src/crypto';
 import type { Device, Credential, Env } from '../../apps/api/src/models';
 import type { Database, Query, Transaction } from '../../apps/api/src/store';
-import { assignmentFor, instant } from '../../packages/shared/attendance';
-import type { Attendance, User } from '../../packages/types';
+import { assignmentFor, assignmentKey, dayOffset, instant } from '../../packages/shared/attendance';
+import type { Action, Attendance, Shift, User } from '../../packages/types';
 
 vi.mock('@simplewebauthn/server', async importOriginal => {
   const lib = await importOriginal<typeof import('@simplewebauthn/server')>();
@@ -107,8 +107,8 @@ function api(path: string, opts: RequestOptions = {}) {
 }
 const webauthn = { id: 'b2xk', rawId: 'b2xk', type: 'public-key', clientExtensionResults: {} };
 const assertion = { ...webauthn, response: { clientDataJSON: 'YQ', authenticatorData: 'Yg', signature: 'Yw' } };
-async function makeChallenge() {
-  const r = await api('/employee/punch/options', { data: { action: 'in' } });
+async function makeChallenge(action: Action = 'in') {
+  const r = await api('/employee/punch/options', { data: { action } });
   expect(r.status).toBe(200);
   return (await r.json() as { challengeId: string }).challengeId;
 }
@@ -146,9 +146,113 @@ describe('Xác thực và phân quyền API', () => {
     expect((await api('/employee/punch/options', { data: { action: 'in' }, proof: '3'.repeat(64) })).status).toBe(403);
   });
   it('nhân viên không chỉnh sửa bảng công với API quản trị', async () => {
-    const request = await api('/admin/attendance/emp', { method: 'PUT', data: { date: day, checkIn: now, checkOut: null, reason: 'Có lỗi giờ vào.' } });
+    const request = await api('/admin/attendance/emp', { method: 'PUT', data: { assignmentId: assignment.id, checkIn: now, checkOut: null, reason: 'Có lỗi giờ vào.' } });
     expect(request.status).toBe(403);
     expect(await db.query('attendance')).toHaveLength(0);
+  });
+});
+describe('Chấm công nhiều ca', () => {
+  const morning: Shift = { id: 'morning', name: 'Ca sáng', start: '08:00', end: '12:00', graceMinutes: 5 };
+  const afternoon: Shift = { id: 'afternoon', name: 'Ca chiều', start: '14:00', end: '18:00', graceMinutes: 5 };
+  const night: Shift = { id: 'night', name: 'Ca đêm', start: '22:00', end: '06:00', graceMinutes: 5 };
+  const afternoonKey = assignmentKey(employee.id, day, 2);
+  const tomorrow = dayOffset(day, 1);
+  const assign = (shiftId: string, slot?: number, date = day) =>
+    api('/admin/assignments', { as: 'adm', data: { userId: employee.id, date, shiftId, slot } });
+  const clock = (time: string, date = day) => vi.setSystemTime(new Date(instant(date, time)));
+  async function punchAt(action: Action, time: string, date = day) {
+    clock(time, date);
+    const response = await finish(await makeChallenge(action));
+    expect(response.status).toBe(200);
+    return (await response.json() as { record: Attendance }).record;
+  }
+  beforeEach(async () => {
+    for (const shift of [morning, afternoon, night]) db.data.set('shifts/' + shift.id, shift);
+    expect((await assign(morning.id)).status).toBe(201);
+    expect((await assign(afternoon.id, 2)).status).toBe(201);
+  });
+  it('ghi đủ bốn lượt cho hai ca và lấy toàn bộ khóa trong một batch', async () => {
+    const batch = vi.spyOn(db, 'getMany');
+    const home = await api('/employee/home');
+    expect(await home.json()).toMatchObject({ assignments: [{ id: assignment.id, slot: 1 }, { id: afternoonKey, slot: 2 }] });
+    expect(batch).toHaveBeenCalledTimes(1);
+    expect(batch.mock.calls[0][0]).toHaveLength(24);
+    expect(await punchAt('in', '07:50')).toMatchObject({ id: assignment.id, assignmentId: assignment.id, checkOut: null });
+    expect(await punchAt('out', '12:00')).toMatchObject({ id: assignment.id, workedMinutes: 240 });
+    expect(await punchAt('in', '13:10')).toMatchObject({ id: afternoonKey, assignmentId: afternoonKey, checkOut: null });
+    expect(await punchAt('out', '18:00')).toMatchObject({ id: afternoonKey, workedMinutes: 240 });
+    expect(await db.query('attendance')).toHaveLength(2);
+    expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'attendance.in' }] })).toHaveLength(2);
+    expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'attendance.out' }] })).toHaveLength(2);
+    expect((await assign(afternoon.id, 2)).status).toBe(409);
+    expect((await api('/admin/assignments/' + afternoonKey, { as: 'adm', method: 'DELETE' })).status).toBe(409);
+  });
+  it('từ chối ca trùng giờ cùng ngày và theo cả hai hướng qua nửa đêm', async () => {
+    const early = { ...morning, id: 'early', start: '05:00', end: '07:00' };
+    db.data.set('shifts/' + early.id, early);
+    expect((await assign(afternoon.id, 3)).status).toBe(409);
+    expect((await assign(early.id, 2, tomorrow)).status).toBe(201);
+    expect((await assign(night.id, 3)).status).toBe(409);
+    expect((await api('/admin/assignments/' + assignmentKey(employee.id, tomorrow, 2), { as: 'adm', method: 'DELETE' })).status).toBe(200);
+    expect(await (await assign(night.id, 3)).json()).toMatchObject({ id: assignmentKey(employee.id, day, 3), slot: 3 });
+    expect((await assign(early.id, 3, tomorrow)).status).toBe(409);
+    expect((await assign(early.id, 4, tomorrow)).status).toBe(400);
+  });
+  it('không ghi đè ô ca đã có khi hai lượt tạo cạnh tranh', async () => {
+    const data = { userId: employee.id, date: day, shiftId: night.id, slot: 3, createOnly: true };
+    const responses = await Promise.all([1, 2].map(() => api('/admin/assignments', { as: 'adm', data })));
+    expect(responses.map(response => response.status).sort()).toEqual([201, 409]);
+    expect((await assign(night.id, 3)).status).toBe(201);
+  });
+  it('hết ưu tiên ca sáng khi mở chấm vào ca chiều và lưu quên ra cùng lượt vào', async () => {
+    await punchAt('in', '08:00');
+    clock('12:59');
+    expect(await (await api('/employee/home')).json()).toMatchObject({ action: 'out', currentAssignment: { id: assignment.id } });
+    const oldChallenge = await makeChallenge('out');
+    clock('13:00');
+    expect((await finish(oldChallenge)).status).toBe(409);
+    const historyPath = '/employee/history?from=' + day + '&to=' + day;
+    expect(await (await api(historyPath)).json()).toMatchObject({ records: [{ id: assignment.id, checkOut: null, missingOut: true }] });
+    expect(await db.get('attendance/' + assignment.id)).not.toHaveProperty('missingOut');
+    expect(await punchAt('in', '13:00')).toMatchObject({ id: afternoonKey, checkOut: null });
+    expect(await db.get('attendance/' + assignment.id)).toMatchObject({ checkOut: null, missingOut: true, workedMinutes: 0 });
+    expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'attendance.missing_out' }] }))
+      .toMatchObject([{ target: assignment.id, detail: afternoonKey }]);
+    expect(await punchAt('out', '14:30')).toMatchObject({ id: afternoonKey, workedMinutes: 30 });
+    expect((await api('/employee/punch/options', { data: { action: 'out' } })).status).toBe(409);
+  });
+  it('gửi và duyệt theo đúng mã ca, kể cả yêu cầu ca 1 cũ', async () => {
+    clock('18:30');
+    const draft = { assignmentId: afternoonKey, checkIn: instant(day, '14:00'), checkOut: instant(day, '18:00'), reason: 'Thiếu lượt đã chấm.' };
+    const submit = await api('/employee/adjustments', { data: draft });
+    expect(submit.status).toBe(201);
+    expect(await submit.json()).toMatchObject({ id: afternoonKey, date: day });
+    expect((await api('/employee/adjustments', { data: draft })).status).toBe(409);
+    const morningDraft = { assignmentId: assignment.id, checkIn: instant(day, '08:00'), checkOut: instant(day, '12:00'), reason: draft.reason };
+    expect((await api('/employee/adjustments', { data: morningDraft })).status).toBe(201);
+    expect((await api('/admin/attendance/another-employee', { as: 'adm', method: 'PUT', data: draft })).status).toBe(404);
+    const direct = await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: { ...draft, checkOut: instant(day, '17:30') } });
+    expect(await direct.json()).toMatchObject({ id: afternoonKey, workedMinutes: 210, adjusted: true });
+    expect(await db.get('attendance/' + assignment.id)).toBeNull();
+    const decision = { as: 'adm', data: { approve: true, reason: 'Đã đối chiếu giờ làm.' } } as const;
+    expect((await api('/admin/attendance-requests/' + afternoonKey, decision)).status).toBe(200);
+    expect(await db.get('attendance/' + afternoonKey)).toMatchObject({ checkOut: draft.checkOut, workedMinutes: 240 });
+    const { slot, ...legacy } = assignmentFor(morning, employee.id, day);
+    expect(slot).toBe(1);
+    db.data.set('shiftAssignments/' + legacy.id, legacy);
+    expect((await api('/admin/attendance-requests/' + legacy.id, decision)).status).toBe(200);
+    expect(await db.get('attendance/' + legacy.id)).toMatchObject({ assignmentId: legacy.id, workedMinutes: 240 });
+    expect(await db.get('shiftAssignments/' + legacy.id)).not.toHaveProperty('slot');
+    const history = await api('/employee/history?from=' + day + '&to=' + day);
+    expect(await history.json()).toMatchObject({ assignments: [{ id: legacy.id, slot: 1 }, { id: afternoonKey, slot: 2 }] });
+  });
+  it('chấm vào ca đêm thứ ba và ra vào sáng hôm sau bằng cùng mã ca', async () => {
+    expect((await assign(night.id, 3)).status).toBe(201);
+    expect((await assign(morning.id, 1, tomorrow)).status).toBe(201);
+    const nightKey = assignmentKey(employee.id, day, 3);
+    expect(await punchAt('in', '21:55')).toMatchObject({ id: nightKey, date: day });
+    expect(await punchAt('out', '06:30', tomorrow)).toMatchObject({ id: nightKey, date: day, workedMinutes: 510 });
+    expect(await punchAt('in', '07:05', tomorrow)).toMatchObject({ id: assignmentKey(employee.id, tomorrow), date: tomorrow });
   });
 });
 describe('Chấm công và đổi thiết bị', () => {

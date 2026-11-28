@@ -5,7 +5,7 @@ import {
 import { useState } from 'react';
 import { dayOffset, recordStatus, workDate } from '../../../packages/shared/attendance';
 import type { AdminSnapshot, Assignment, Attendance, Session, User } from '../../../packages/types';
-import { Avatar, Badge, dd, Empty, hm, longDate, PageTitle, Table } from './ui';
+import { Avatar, Badge, dd, Empty, hm, longDate, PageTitle, shiftLabel, Table } from './ui';
 
 export const statusLabel: Record<string, [string, string]> = {
   closed: ['blue', 'Đã ra ca'], 'missing-out': ['amber', 'Quên ra ca'], working: ['green', 'Đang làm việc'],
@@ -13,6 +13,7 @@ export const statusLabel: Record<string, [string, string]> = {
 };
 export const auditLabel: Record<string, string> = {
   'attendance.in': 'đã vào ca', 'attendance.out': 'đã ra ca', 'attendance.adjusted': 'đã điều chỉnh bảng công',
+  'attendance.missing_out': 'quên ra ca',
   'attendance.requested': 'đã gửi yêu cầu điều chỉnh', 'device.requested': 'đã gửi yêu cầu thiết bị',
   'device.collision_review': 'có tín hiệu trình duyệt trùng', 'device.approved': 'đã duyệt thiết bị',
   'device.revoked': 'đã thu hồi thiết bị', 'device.rejected': 'đã từ chối thiết bị', 'device.replaced': 'đã thay thế thiết bị',
@@ -24,8 +25,9 @@ export const auditLabel: Record<string, string> = {
   'security.denied': 'bị từ chối thao tác', 'admin.initialized': 'đã khởi tạo quản trị viên',
   'settings.updated': 'đã cập nhật cài đặt', 'attendance.request_approved': 'đã duyệt điều chỉnh', 'attendance.request_rejected': 'đã từ chối điều chỉnh',
 };
-export function statusFor(shift: Assignment, row: Attendance | undefined, now: string) {
-  return row?.lateMinutes && (row.checkOut || recordStatus(row, shift, now) === 'working') ? 'late' : recordStatus(row, shift, now);
+export function statusFor(shift: Assignment, row: Attendance | undefined, now: string, assignments?: Assignment[]) {
+  const status = recordStatus(row, shift, now, assignments);
+  return row?.lateMinutes && (status === 'closed' || status === 'working') ? 'late' : status;
 }
 export function Status({ code }: { code: string }) {
   const [tone, text] = statusLabel[code] ?? ['gray', code];
@@ -43,11 +45,19 @@ function KPI({ label, value, description, icon: Icon, variant }: { label: string
 function Chart({ data, date }: { data: AdminSnapshot; date: string }) {
   const [days, setDays] = useState(7);
   const dt = new Intl.DateTimeFormat('vi-VN', { weekday: 'short', timeZone: 'UTC' });
+  const attendance = new Map(data.attendance.map(row => [row.assignmentId, row]));
+  const counts = new Map<string, { total: number; late: number }>();
+  for (const shift of data.assignments) {
+    const row = attendance.get(shift.id);
+    if (!row) continue;
+    const count = counts.get(shift.date) ?? { total: 0, late: 0 };
+    count.total++;
+    if (row.lateMinutes > 0) count.late++;
+    counts.set(shift.date, count);
+  }
   const values = Array.from({ length: days }, (_, i) => {
     const day = dayOffset(date, i - days + 1);
-    const rows = data.attendance.filter(r => r.date === day);
-    const late = rows.filter(r => r.lateMinutes > 0).length;
-    return { day, total: rows.length, late };
+    return { day, ...(counts.get(day) ?? { total: 0, late: 0 }) };
   });
   const max = Math.max(4, Math.ceil(Math.max(...values.map(r => r.total)) / 4) * 4);
   return <section className="card chart-card" aria-label="Biểu đồ chấm công">
@@ -71,9 +81,14 @@ function Chart({ data, date }: { data: AdminSnapshot; date: string }) {
 }
 export function Overview({ snapshot, session, navigate }: { snapshot: AdminSnapshot; session: Session; navigate: (page: string) => void }) {
   const today = workDate(session.now);
-  const assigned = snapshot.assignments.filter(r => r.date === today);
-  const rows = snapshot.attendance.filter(r => r.date === today);
-  const byId = new Map(rows.map(row => [row.id, row]));
+  const assigned = snapshot.assignments.filter(shift => shift.date === today);
+  const byId = new Map(snapshot.attendance.map(row => [row.assignmentId, row]));
+  const rows = assigned.flatMap(shift => {
+    const row = byId.get(shift.id);
+    return row ? [row] : [];
+  });
+  const scheduledPeople = new Set(assigned.map(shift => shift.userId)).size;
+  const checkedInPeople = new Set(rows.map(row => row.userId)).size;
   const late = rows.filter(r => r.lateMinutes > 0).length;
   const closed = rows.filter(r => r.checkOut).length;
   const pending = snapshot.deviceRequests.filter(r => r.status === 'pending').length;
@@ -88,7 +103,7 @@ export function Overview({ snapshot, session, navigate }: { snapshot: AdminSnaps
     <section className="welcome">
       <div className="welcome-copy"><div className="welcome-live"><i /> {snapshot.settings.workplaceName}</div>
         <h2>{greeting}, {firstName}!</h2>
-        <p>{rows.length} / {assigned.length} nhân viên đã vào ca hôm nay.</p>
+        <p>{checkedInPeople} / {scheduledPeople} nhân viên đã vào ca hôm nay.</p>
         <button className="button welcome-button" onClick={() => navigate('timesheet')}>Xem bảng công <ArrowRight size={15} /></button>
       </div>
       <div className="radar" aria-hidden="true"><div className="radar-rings"><div className="radar-tile"><Clock3 size={61} strokeWidth={1.35} /></div></div>
@@ -98,8 +113,8 @@ export function Overview({ snapshot, session, navigate }: { snapshot: AdminSnaps
     </section>
     <section className="kpi-grid" aria-label="Chỉ số chấm công hôm nay">
       <KPI label="Tổng nhân viên" value={snapshot.staff.length} description={snapshot.staff.filter(u => u.enabled).length + ' đang hoạt động'} icon={UsersRound} variant="indigo" />
-      <KPI label="Đã vào ca" value={rows.length} description={closed + ' đã ra ca hôm nay'} icon={UserCheck} variant="green" />
-      <KPI label="Chưa vào ca" value={assigned.filter(a => !byId.has(a.id)).length} description={assigned.length + ' nhân viên được phân ca'} icon={UserRoundX} variant="blue" />
+      <KPI label="Lượt vào ca" value={rows.length} description={closed + ' ca đã chấm ra'} icon={UserCheck} variant="green" />
+      <KPI label="Ca chưa chấm vào" value={assigned.length - rows.length} description={assigned.length + ' ca được phân'} icon={UserRoundX} variant="blue" />
       <KPI label="Đi trễ" value={late} description={rows.length - late + ' lượt vào ca đúng giờ'} icon={Timer} variant="amber" />
     </section>
     <div className="insight-grid">
@@ -116,7 +131,7 @@ export function Overview({ snapshot, session, navigate }: { snapshot: AdminSnaps
     </div>
     <section className="card"><div className="card-head"><div><h2>Chấm công hôm nay</h2><p>Ca làm được phân trong ngày</p></div><button className="button" onClick={() => navigate('attendance')}>Xem tất cả <ArrowRight size={15} /></button></div>
       <Table headers={['Nhân viên', 'Ca làm việc', 'Giờ vào', 'Giờ ra', 'Trạng thái']} rows={assigned.slice(0, 6).map((a, i) => ({
-        key: a.id, cells: [<Person user={snapshot.staff.find(u => u.id === a.userId)} fallback={a.userId} index={i} />, a.name, hm(byId.get(a.id)?.checkIn), hm(byId.get(a.id)?.checkOut), <Status code={statusFor(a, byId.get(a.id), session.now)} />],
+        key: a.id, cells: [<Person user={snapshot.staff.find(u => u.id === a.userId)} fallback={a.userId} index={i} />, shiftLabel(a), hm(byId.get(a.id)?.checkIn), hm(byId.get(a.id)?.checkOut), <Status code={statusFor(a, byId.get(a.id), session.now)} />],
       }))} />
     </section>
   </>;

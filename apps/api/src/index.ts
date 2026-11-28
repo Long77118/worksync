@@ -7,15 +7,15 @@ import { type Actor, authenticate } from './identity';
 import { AppError, body, conflict, denied, iso } from './http';
 import { Firestore, eq, type Database } from './store';
 import { approved, proof, punch, punchOptions, register, registrationOptions, session } from './device';
-import { currentActor, audit, dated, workState } from './records';
+import { currentActor, audit, datedWork, workState } from './records';
 import { matchNetwork, networkPolicy, sourceIp } from './network';
 import {
   addEmployee, assignShift, directAdjust, removeAssignment, reviewAdjustment, reviewDevice, revokeDevice,
   saveNetwork, saveSettings, saveShift, securityHistory, snapshot, updateEmployee,
 } from './admin';
 import { cleanup } from './maintenance';
-import type { Assignment, Attendance, AttendanceRequest } from '../../../packages/types';
-import { assignmentKey, requestedTimesFit } from '../../../packages/shared/attendance';
+import type { Assignment, AttendanceRequest } from '../../../packages/types';
+import { requestedTimesFit } from '../../../packages/shared/attendance';
 import {
   action, adjustmentForm, assignmentForm, dateRange, decisionForm, employeeForm, employeeUpdate, enrollFinish,
   enrollOptions, id, networkForm, punchFinish, reason, settingsForm, shiftForm,
@@ -101,14 +101,13 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
     const { db, actor } = c.var;
     const dates = range(c);
     await approved(db, actor.user, await binding(c));
-    const [records, assignments, requests] = await Promise.all([
-      dated<Attendance>(db, 'attendance', dates, actor.user.id),
-      dated<Assignment>(db, 'shiftAssignments', dates, actor.user.id),
+    const [work, requests] = await Promise.all([
+      datedWork(db, dates, actor.user.id),
       db.query<AttendanceRequest>('attendanceRequests', {
         filters: [eq('userId', actor.user.id)], order: { field: 'createdAt', descending: true }, limit: 40,
       }),
     ]);
-    return c.json({ records, assignments, requests });
+    return c.json({ ...work, requests });
   });
   app.post('/v1/employee/punch/options', async c => {
     const input = await body(c, punchInput);
@@ -116,21 +115,23 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
   });
   app.post('/v1/employee/punch/finish', async c => c.json(await punch(c.env, c.var.db, c.var.actor, await binding(c), c.var.ip, await body(c, punchFinish))));
   app.post('/v1/employee/adjustments', async c => {
-    const input = await body(c, adjustmentForm);
+    const { assignmentId, ...input } = await body(c, adjustmentForm);
     const { db, actor } = c.var;
     const device = await binding(c);
     const request = await db.transaction(async tx => {
       const user = await currentActor(tx, actor);
       await approved(tx, user, device);
-      const key = assignmentKey(user.id, input.date);
-      const shift = await tx.get<Assignment>('shiftAssignments/' + key);
-      if (!shift || !requestedTimesFit(shift, input.checkIn, input.checkOut, iso())) throw conflict('Không có ca phù hợp với thời gian yêu cầu.');
-      const path = 'attendanceRequests/' + key;
+      const shift = await tx.get<Assignment>('shiftAssignments/' + assignmentId);
+      const now = iso();
+      if (!shift || shift.userId !== user.id || !requestedTimesFit(shift, input.checkIn, input.checkOut, now)) {
+        throw conflict('Không có ca phù hợp với thời gian yêu cầu.');
+      }
+      const path = 'attendanceRequests/' + assignmentId;
       const pending = await tx.get<AttendanceRequest>(path);
       if (pending?.status === 'pending') throw conflict('Ca này đã có yêu cầu đang chờ xử lý.');
-      const row: AttendanceRequest = { ...input, id: key, userId: user.id, createdAt: iso(), status: 'pending' };
+      const row: AttendanceRequest = { ...input, id: assignmentId, date: shift.date, userId: user.id, createdAt: now, status: 'pending' };
       tx.set(path, row);
-      audit(tx, user.id, 'attendance.requested', key);
+      audit(tx, user.id, 'attendance.requested', assignmentId);
       return row;
     });
     return c.json(request, 201);

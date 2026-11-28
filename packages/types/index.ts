@@ -20,6 +20,7 @@ export interface Shift {
 }
 export interface Assignment {
   id: string; userId: string; shiftId: string; date: string; name: string;
+  slot?: number; // Assignments stored before slot support are slot 1.
   startsAt: string; endsAt: string; graceMinutes: number;
 }
 export interface Attendance {
@@ -27,6 +28,7 @@ export interface Attendance {
   startsAt: string; endsAt: string; graceMinutes: number; checkIn: string; checkOut: string | null;
   workedMinutes: number; lateMinutes: number; earlyMinutes: number; overtimeMinutes: number;
   adjusted?: boolean;
+  missingOut?: boolean;
 }
 export interface DeviceRequest {
   id: string; deviceId: string; userId: string; reason: string; createdAt: string; status: Decision;
