@@ -1,0 +1,112 @@
+import type { Assignment, Attendance, AttendanceRequest, RotationConfig, Shift, ShiftRotation, User } from '../../../packages/types';
+import { assignmentKey, assignmentSlots, dayOffset, workDate } from '../../../packages/shared/attendance';
+import { lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon } from '../../../packages/shared/rotations';
+import { conflict, iso, must } from './http';
+import type { Actor } from './identity';
+import { audit, currentActor } from './records';
+import type { Database, Reader, Transaction } from './store';
+
+const collection = 'shiftRotations';
+const rotationPath = (uid: string) => collection + '/' + uid;
+const assignmentPath = (id: string) => 'shiftAssignments/' + id;
+const overridePath = (uid: string, date: string) => 'shiftRotationOverrides/' + assignmentKey(uid, date);
+export const rotationCron = '*/5 * * * *';
+
+export function markManualRotationChange(tx: Transaction, assignment: Assignment | null | undefined) {
+  if (assignment?.rotationId) tx.set(overridePath(assignment.userId, assignment.date), { userId: assignment.userId, date: assignment.date });
+}
+
+function nextRun(config: RotationConfig, today: string) {
+  if (!config.enabled || (config.endDate && config.endDate <= today)) return undefined;
+  return [dayOffset(today, 1), dayOffset(config.startDate, -rotationHorizon)].sort().at(-1);
+}
+
+async function rotationFor(db: Reader, uid: string, config: RotationConfig, existing: ShiftRotation | null, now: string) {
+  const ids = [...new Set([...config.a, ...config.b])];
+  const templates = await db.getMany<Shift>(ids.map(id => 'shifts/' + id));
+  const shifts = Object.fromEntries(ids.map((id, index) => {
+    const previous = existing && Object.hasOwn(existing.shifts, id) ? existing.shifts[id] : undefined;
+    return [id, must(templates[index] ?? previous, 'Không tìm thấy mẫu ca. Hãy chọn lại mẫu ca.')];
+  }));
+  const user = await db.get<User>('users/' + uid);
+  if (user?.role !== 'employee' || !user.enabled || user.deletedAt || user.deletionRequestedAt) {
+    throw conflict('Chỉ lập lịch cho nhân viên đang hoạt động.');
+  }
+  const rotation = { userId: uid, config, shifts, revision: crypto.randomUUID(), nextRunOn: nextRun(config, workDate(now)) };
+  const conflictDay = overlappingRotationPhase(rotation);
+  if (conflictDay) throw conflict('Hai ca của ngày ' + conflictDay + ' bị trùng giờ.');
+  return rotation;
+}
+
+async function calendar(db: Reader, rotation: ShiftRotation, now: string) {
+  const today = workDate(now);
+  const uid = rotation.userId;
+  const dates = Array.from({ length: rotationHorizon + 1 }, (_, index) => dayOffset(today, index));
+  const keys = (days: string[]) => days.flatMap(date => assignmentSlots.map(slot => assignmentKey(uid, date, slot)));
+  const near = keys([dayOffset(today, -1), ...dates, dayOffset(today, rotationHorizon + 1)]);
+  const current = keys(dates);
+  const [assignments, attendance, requests, overrides] = await Promise.all([
+    db.getMany<Assignment>(near.map(assignmentPath)),
+    db.getMany<Attendance>(current.map(id => 'attendance/' + id)),
+    db.getMany<AttendanceRequest>(current.map(id => 'attendanceRequests/' + id)),
+    db.getMany<{ date: string }>(dates.map(date => overridePath(uid, date))),
+  ]);
+  const protectedDates = new Map<string, string>();
+  dates.forEach((date, index) => {
+    if (overrides[index]) protectedDates.set(date, manualRotationIssue);
+    if (assignmentSlots.some((_, slot) => attendance[index * assignmentSlots.length + slot]
+      || requests[index * assignmentSlots.length + slot]?.status === 'pending')) protectedDates.set(date, lockedRotationIssue);
+  });
+  return planRotation(rotation, now, assignments.filter(row => row !== null), protectedDates);
+}
+
+function applyPlan(tx: Transaction, plan: Awaited<ReturnType<typeof calendar>>) {
+  for (const row of plan.save) tx.set(assignmentPath(row.id), row);
+  for (const id of plan.remove) tx.delete(assignmentPath(id));
+}
+
+export function getRotation(db: Reader, uid: string) {
+  return db.get<ShiftRotation>(rotationPath(uid));
+}
+
+export async function previewRotation(db: Reader, uid: string, config: RotationConfig, now = iso()) {
+  const rotation = await rotationFor(db, uid, config, await getRotation(db, uid), now);
+  return (await calendar(db, rotation, now)).preview;
+}
+
+export function saveRotation(db: Database, actor: Actor, uid: string, config: RotationConfig, expectedRevision: string | null, now = iso()) {
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const current = await getRotation(tx, uid);
+    if ((current?.revision ?? null) !== expectedRevision) throw conflict('Lịch lặp đã thay đổi. Hãy mở lại để xem bản mới.');
+    const rotation = await rotationFor(tx, uid, config, current, now);
+    const plan = await calendar(tx, rotation, now);
+    applyPlan(tx, plan);
+    tx.set(rotationPath(uid), rotation);
+    audit(tx, actor.user.id, 'shift.rotation_saved', uid,
+      config.startDate + ' · ' + plan.preview.through + ' · ' + plan.save.length + ' cập nhật · ' + plan.remove.length + ' gỡ', now);
+    return { rotation, preview: plan.preview };
+  });
+}
+
+export async function runRotations(db: Database, now = iso()) {
+  const today = workDate(now);
+  const due = await db.query<ShiftRotation>(collection, {
+    filters: [{ field: 'nextRunOn', op: 'LESS_THAN_OR_EQUAL', value: today }],
+    order: { field: 'nextRunOn' }, limit: 4,
+  });
+  const results = await Promise.allSettled(due.map(({ userId }) => db.transaction(async tx => {
+    const current = await getRotation(tx, userId);
+    if (!current?.nextRunOn || current.nextRunOn > today) return;
+    const user = await tx.get<User>('users/' + userId);
+    const active = user?.role === 'employee' && user.enabled && !user.deletedAt && !user.deletionRequestedAt;
+    if (active) {
+      const plan = await calendar(tx, current, now);
+      applyPlan(tx, plan);
+      if (plan.save.length || plan.remove.length) audit(tx, 'system', 'shift.rotation_generated', userId, plan.preview.through, now);
+    }
+    // Disabled employees are checked again after their account is re-enabled.
+    tx.set(rotationPath(userId), { ...current, nextRunOn: user?.deletedAt || !user ? undefined : nextRun(current.config, today) });
+  })));
+  if (results.some(result => result.status === 'rejected')) throw new Error('One or more shift rotations could not be extended.');
+}

@@ -36,7 +36,7 @@ export function assignmentOnDate(source: Assignment, date: string, occupied: Rea
   if (slot === undefined) return null;
   const deltaMs = Date.parse(date) - Date.parse(source.date);
   return {
-    ...source, id: assignmentKey(source.userId, date, slot), date, slot,
+    ...source, id: assignmentKey(source.userId, date, slot), date, slot, rotationId: undefined,
     startsAt: new Date(Date.parse(source.startsAt) + deltaMs).toISOString(),
     endsAt: new Date(Date.parse(source.endsAt) + deltaMs).toISOString(),
   };

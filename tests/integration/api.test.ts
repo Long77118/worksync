@@ -9,8 +9,9 @@ import { adjustmentBaseVersion, assignmentFor, assignmentKey, calculate, dayOffs
 import { employeeAuthEmail } from '../../packages/shared/accounts';
 import { builtInTemplates, defaultNotificationConfig, type NotificationLog } from '../../packages/shared/notifications';
 import { runNotifications } from '../../apps/api/src/notifications';
+import { runRotations } from '../../apps/api/src/rotations';
 import { notificationSubscriptionPath, type StoredSubscription } from '../../apps/api/src/notification-push';
-import type { Action, Attendance, AttendanceRequest, Shift, User } from '../../packages/types';
+import type { Action, Attendance, AttendanceRequest, RotationConfig, RotationPreview, Shift, ShiftRotation, User } from '../../packages/types';
 
 vi.mock('../../apps/api/src/identity', async importOriginal => {
   const identity = await importOriginal<typeof import('../../apps/api/src/identity')>();
@@ -479,6 +480,71 @@ describe('Thông báo nhắc chấm công', () => {
     expect(first).toMatchObject({ date: day, template: { group: 'completed' } });
     expect(await (await api(completed)).json()).toEqual(first);
     expect(await db.query('notificationLogs')).toHaveLength(0);
+  });
+});
+describe('Lịch lặp A/B', () => {
+  const start = dayOffset(day, 1);
+  const sunday = dayOffset(day, 2);
+  const dayOff = dayOffset(day, 3);
+  const nextWorkday = dayOffset(day, 4);
+  const config: RotationConfig = { startDate: start, endDate: null, first: 'A', enabled: true,
+    a: ['a1', 'a2'], b: ['b1', 'b2'], weekdaysOff: [0], daysOff: [dayOff] };
+  const templates = [
+    { id: 'a1', name: 'A sáng', start: '07:30', end: '11:30', graceMinutes: 5 },
+    { id: 'a2', name: 'A chiều', start: '13:30', end: '17:30', graceMinutes: 5 },
+    { id: 'b1', name: 'B sáng', start: '09:00', end: '13:00', graceMinutes: 5 },
+    { id: 'b2', name: 'B chiều', start: '15:00', end: '19:00', graceMinutes: 5 },
+  ] satisfies Shift[];
+  const base = '/admin/rotations/emp';
+  beforeEach(() => {
+    for (const shift of templates) db.data.set('shifts/' + shift.id, shift);
+  });
+  const apply = (draft = config, expectedRevision: string | null = null) =>
+    api(base, { as: 'adm', method: 'PUT', data: { config: draft, expectedRevision } });
+  const at = (date: string, slot: number) => 'shiftAssignments/' + assignmentKey(employee.id, date, slot);
+
+  it('xem trước hai ca theo lượt đi làm và tự gia hạn 30 ngày đúng một lần', async () => {
+    expect((await api(base + '/preview', { data: config })).status).toBe(403);
+    expect((await api(base + '/preview', { as: 'adm', data: { ...config, a: ['a1', 'a1'] } })).status).toBe(409);
+    const result = await api(base + '/preview', { as: 'adm', data: config });
+    expect(result.status).toBe(200);
+    const preview = await result.json() as RotationPreview;
+    expect(preview.days.slice(0, 4).map(row => [row.date, row.phase, row.shifts.length])).toEqual([
+      [start, 'A', 2], [sunday, null, 0], [dayOff, null, 0], [nextWorkday, 'B', 2],
+    ]);
+    expect(await db.get(at(start, 1))).toBeNull();
+    const saved = await apply();
+    expect(saved.status).toBe(200);
+    expect(await db.get(at(start, 2))).toMatchObject({ shiftId: 'a2', rotationId: employee.id });
+    expect(await db.get(at(dayOff, 1))).toBeNull();
+    expect(await db.get(at(nextWorkday, 1))).toMatchObject({ shiftId: 'b1' });
+    const extended = dayOffset(start, 30);
+    expect(await db.get(at(extended, 1))).toBeNull();
+    await runRotations(db, instant(start, '02:00'));
+    expect(await db.get(at(extended, 1))).toMatchObject({ rotationId: employee.id });
+    expect(await db.get(at(extended, 2))).toMatchObject({ rotationId: employee.id });
+    await runRotations(db, instant(start, '02:10'));
+    expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'shift.rotation_generated' }] })).toHaveLength(1);
+  });
+
+  it('tính lại ngày nghỉ, giữ lịch phân tay và không mọc lại ca đã gỡ', async () => {
+    const manualDay = dayOffset(day, 5);
+    const manual = assignmentFor(templates[0], employee.id, manualDay);
+    db.data.set(at(manualDay, 1), manual);
+    const first = await apply();
+    expect(first.status).toBe(200);
+    const { rotation, preview } = await first.json() as { rotation: ShiftRotation; preview: RotationPreview };
+    expect(preview.days.find(row => row.date === manualDay)?.issue).toMatch(/phân tay/);
+    expect(await db.get(at(manualDay, 1))).toEqual(manual);
+    expect(await db.get(at(manualDay, 2))).toBeNull();
+    const id = assignmentKey(employee.id, dayOffset(day, 6), 1);
+    expect((await api('/admin/assignments/' + id, { as: 'adm', method: 'DELETE' })).status).toBe(200);
+    const update = await apply({ ...config, daysOff: [dayOff, start] }, rotation.revision);
+    expect(update.status).toBe(200);
+    expect(await db.get(at(start, 1))).toBeNull();
+    expect(await db.get(at(nextWorkday, 1))).toMatchObject({ shiftId: 'a1' });
+    expect(await db.get('shiftAssignments/' + id)).toBeNull();
+    expect((await apply(config, rotation.revision)).status).toBe(409);
   });
 });
 describe('Đổi ngày ca đã phân', () => {

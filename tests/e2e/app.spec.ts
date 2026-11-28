@@ -266,6 +266,30 @@ test('quản trị: đổi ngày ca ngay trong Chấm công', async ({ page }) =
   await day.fill('2026-11-27');
   await expect(row).toHaveCount(0);
 });
+test('quản trị: xem trước và áp dụng hai ca A/B qua ngày nghỉ', async ({ page }) => {
+  await page.goto('/#shifts');
+  await page.getByText('Lịch lặp A/B', { exact: true }).click();
+  await page.getByLabel('Nhân viên lập lịch').selectOption('emp1');
+  await page.getByLabel('Ngày A · Ca 1').selectOption('morning');
+  await page.getByLabel('Ngày A · Ca 2').selectOption('afternoon');
+  await page.getByLabel('Ngày B · Ca 1').selectOption('day');
+  await page.getByLabel('Ngày B · Ca 2').selectOption('overnight');
+  await page.getByRole('checkbox', { name: 'Chủ nhật' }).check();
+  await page.getByLabel('Ngày nghỉ thêm').fill('2026-11-30');
+  await page.getByRole('button', { name: 'Thêm ngày nghỉ' }).click();
+  await page.getByRole('button', { name: 'Xem trước', exact: true }).click();
+  const previewDay = (date: string) => page.getByRole('row').filter({ hasText: date });
+  await expect(previewDay('28/11/2026')).toContainText('Ca sáng');
+  await expect(previewDay('30/11/2026')).toContainText('Nghỉ');
+  await expect(previewDay('01/12/2026')).toContainText('Ca đêm');
+  await page.getByRole('button', { name: 'Áp dụng lịch' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Đã áp dụng lịch' })).toBeVisible();
+  await page.reload();
+  await page.getByText('Lịch lặp A/B', { exact: true }).click();
+  await page.getByLabel('Nhân viên lập lịch').selectOption('emp1');
+  await expect(page.getByLabel('Ngày B · Ca 2')).toHaveValue('overnight');
+  await expect(page.getByRole('button', { name: 'Bỏ ngày nghỉ 30/11/2026' })).toBeVisible();
+});
 test('bản demo tải font và khóa lượt chấm công khi offline', async ({ page, context }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Tổng quan' })).toBeVisible();

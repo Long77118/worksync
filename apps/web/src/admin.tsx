@@ -10,6 +10,7 @@ import type { Client } from './client';
 import { errorText, UIError } from './client';
 import { saveWorkbook, timesheetRows } from './excel';
 import { AdminNotifications } from './notifications';
+import { RotationSettings } from './rotations';
 import { auditLabel, Overview, Person, personName, Status, statusFor, statusLabel } from './overview';
 import { asText, Badge, dd, hm, localTime, type ModalContent, type Field, Notice, PageTitle, queryDays, shiftLabel, Table } from './ui';
 
@@ -20,7 +21,7 @@ export const adminTitle: Record<string, string> = {
 interface Props {
   page: string; client: Client; data: AdminSnapshot; session: Session; navigate(page: string): void;
   open(content: ModalContent): void; notify(message: string, error?: boolean): void;
-  range: { from: string; to: string }; setRange(range: { from: string; to: string }): void; loading: boolean;
+  range: { from: string; to: string }; setRange(range: { from: string; to: string }): void; loading: boolean; refresh(): void;
 }
 const reasonField: Field = { name: 'reason', label: 'Lý do', type: 'textarea', minLength: 5, placeholder: 'Nhập lý do để lưu vào nhật ký' };
 const employeeOptions = (staff: User[]) => staff.map(u => ({ value: u.id, label: u.name }));
@@ -197,7 +198,7 @@ function AssignmentPreview({ client, userId, date, range, assignments, template,
     {template && <p>Mẫu đã chọn: {template.start}–{template.end}{template.end < template.start ? ' hôm sau' : ''}.</p>}
   </div>;
 }
-function Shifts({ client, data, open, session, range, setRange }: Props) {
+function Shifts({ client, data, open, session, range, setRange, refresh }: Props) {
   const today = workDate(session.now);
   const [date, setDate] = useState(today);
   const change = (shift?: Shift) => open({
@@ -245,6 +246,7 @@ function Shifts({ client, data, open, session, range, setRange }: Props) {
   });
   return <>
     <PageTitle title="Ca làm việc" subtitle="Thiết lập mẫu ca và phân lịch cho nhân viên."><button className="button primary" onClick={() => assign()}><CalendarDays size={17} /> Phân ca</button></PageTitle>
+    <RotationSettings client={client} staff={data.staff} shifts={data.shifts} today={today} done={refresh} />
     <EditSection title="Mẫu ca làm việc" action={<button className="button" onClick={() => change()}><Plus size={17} /> Tạo mẫu ca</button>}>
       <Table mobileCards headers={['Tên ca', 'Bắt đầu', 'Kết thúc', 'Dung sai', 'Thao tác']} rows={data.shifts.map(s => ({
         key: s.id, cells: [<b>{s.name}</b>, s.start, s.end + (s.end < s.start ? ' · hôm sau' : ''), s.graceMinutes + ' phút',

@@ -22,6 +22,20 @@ export interface Assignment {
   id: string; userId: string; shiftId: string; date: string; name: string;
   slot?: number; // Assignments stored before slot support are slot 1.
   startsAt: string; endsAt: string; graceMinutes: number;
+  rotationId?: string;
+}
+export type RotationPhase = 'A' | 'B';
+export interface RotationConfig {
+  startDate: string; endDate: string | null; first: RotationPhase; enabled: boolean;
+  a: [string, string]; b: [string, string]; weekdaysOff: number[]; daysOff: string[];
+}
+export interface ShiftRotation {
+  revision: string; userId: string; config: RotationConfig; shifts: Record<string, Shift>; nextRunOn?: string;
+}
+export interface RotationPreview {
+  through: string;
+  days: { date: string; phase: RotationPhase | null; shifts: Assignment[]; issue?: string }[];
+  saved: number; removed: number;
 }
 export interface Attendance {
   id: string; userId: string; date: string; assignmentId: string; shiftName: string;

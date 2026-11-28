@@ -13,6 +13,7 @@ import { digest } from './crypto';
 import { AppError, conflict, iso, must } from './http';
 import type { Device, Env } from './models';
 import { eq, lt, type Database, type Transaction, type Query } from './store';
+import { markManualRotationChange } from './rotations';
 
 const userPath = (uid: string) => 'users/' + uid;
 const shiftPath = (id: string) => 'shifts/' + id;
@@ -315,11 +316,12 @@ export function assignShift(db: Database, actor: Actor, input: z.infer<typeof as
     if (user?.role !== 'employee' || !user.enabled) throw conflict('Chỉ phân ca cho nhân viên đang hoạt động.');
     const assignment = assignmentFor(must(shift), input.userId, input.date, input.slot);
     if (row) throw conflict('Ca đã có bản ghi chấm công.');
-    const existing = schedule.some(other => other?.id === key);
+    const existing = schedule.find(other => other?.id === key);
     if (existing && input.createOnly) throw conflict('Thứ tự ca này đã có lịch. Chọn ca khác hoặc sửa lịch đã phân.');
     if (request?.status === 'pending') throw conflict('Hãy xử lý yêu cầu điều chỉnh đang chờ trước khi thay đổi ca.');
     if (schedule.some(other => other && overlapsAssignment(assignment, other))) throw conflict('Ca làm bị trùng thời gian.');
     tx.set(assignmentPath(key), assignment, !existing);
+    markManualRotationChange(tx, existing);
     audit(tx, actor.user.id, existing ? 'shift.reassigned' : 'shift.assigned', assignment.id, assignment.name);
     return assignment;
   });
@@ -351,6 +353,7 @@ export function rescheduleAssignment(db: Database, actor: Actor, key: string, in
     }
     tx.set(assignmentPath(moved.id), moved, true);
     tx.delete(assignmentPath(key));
+    markManualRotationChange(tx, source);
     audit(tx, actor.user.id, 'shift.rescheduled', moved.id, source.name + ' · ' + source.date + ' → ' + moved.date);
     return moved;
   });
@@ -358,12 +361,13 @@ export function rescheduleAssignment(db: Database, actor: Actor, key: string, in
 export function removeAssignment(db: Database, actor: Actor, key: string) {
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
-    must(await tx.get<Assignment>(assignmentPath(key)));
+    const assignment = must(await tx.get<Assignment>(assignmentPath(key)));
     if (await tx.get<Attendance>('attendance/' + key)) throw conflict('Ca đã có bản ghi chấm công.');
     if ((await tx.get<AttendanceRequest>(requestPath(key)))?.status === 'pending') {
       throw conflict('Hãy xử lý yêu cầu điều chỉnh đang chờ trước khi xóa ca.');
     }
     tx.delete('shiftAssignments/' + key);
+    markManualRotationChange(tx, assignment);
     audit(tx, actor.user.id, 'shift.unassigned', key);
     return { ok: true };
   });

@@ -17,11 +17,12 @@ import {
 import { cleanup } from './maintenance';
 import { notificationRoutes } from './notification-routes';
 import { cleanupNotifications, runNotifications } from './notifications';
+import { getRotation, previewRotation, rotationCron, runRotations, saveRotation } from './rotations';
 import type { Assignment, Attendance, AttendanceRequest } from '../../../packages/types';
 import { adjustmentBaseVersion, requestedTimesFit } from '../../../packages/shared/attendance';
 import {
   action, adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, dateRange, decisionForm, employeeForm, employeePasswordReset, employeeUpdate, enrollFinish,
-  enrollOptions, id, networkForm, punchFinish, reason, rescheduleForm, settingsForm, shiftForm,
+  enrollOptions, id, networkForm, punchFinish, reason, rescheduleForm, rotationConfig, rotationSaveForm, settingsForm, shiftForm,
 } from '../../../packages/validation';
 import { z } from 'zod';
 
@@ -177,6 +178,12 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
   app.post('/v1/admin/shifts', async c => c.json(await saveShift(c.var.db, c.var.actor, await body(c, shiftForm)), 201));
   app.put('/v1/admin/shifts/:id', async c => c.json(await saveShift(c.var.db, c.var.actor, await body(c, shiftForm), param(c))));
   app.delete('/v1/admin/shifts/:id', async c => c.json(await removeShift(c.var.db, c.var.actor, param(c))));
+  app.get('/v1/admin/rotations/:id', async c => c.json(await getRotation(c.var.db, param(c))));
+  app.post('/v1/admin/rotations/:id/preview', async c => c.json(await previewRotation(c.var.db, param(c), await body(c, rotationConfig))));
+  app.put('/v1/admin/rotations/:id', async c => {
+    const input = await body(c, rotationSaveForm);
+    return c.json(await saveRotation(c.var.db, c.var.actor, param(c), input.config, input.expectedRevision));
+  });
   app.post('/v1/admin/assignments', async c => c.json(await assignShift(c.var.db, c.var.actor, await body(c, assignmentForm)), 201));
   app.post('/v1/admin/assignments/:id/reschedule', async c => c.json(await rescheduleAssignment(c.var.db, c.var.actor, param(c), await body(c, rescheduleForm))));
   app.delete('/v1/admin/assignments/:id', async c => c.json(await removeAssignment(c.var.db, c.var.actor, param(c))));
@@ -208,6 +215,7 @@ export default {
   scheduled: async (event: { cron: string }, env: Env) => {
     const db = new Firestore(env);
     if (event.cron === '* * * * *') await runNotifications(db, env);
+    else if (event.cron === rotationCron) await runRotations(db);
     else await Promise.all([cleanup(db), cleanupNotifications(db)]);
   },
 };
