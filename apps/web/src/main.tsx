@@ -1,7 +1,7 @@
 import { StrictMode, useCallback, useEffect, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowLeftRight, ArrowRight, CalendarClock, CheckCheck, ChevronDown, ClipboardCheck, ClipboardList, Clock3, History, House,
+  ArrowLeftRight, ArrowRight, Bell, CalendarClock, CheckCheck, ChevronDown, ClipboardCheck, ClipboardList, Clock3, History, House,
   LayoutDashboard, LogOut, Menu, Moon, RefreshCw, Settings, ShieldCheck, Smartphone, Sun, UserRound, UsersRound, Wifi, X, type LucideIcon,
 } from 'lucide-react';
 import { motion, MotionConfig } from 'motion/react';
@@ -20,7 +20,7 @@ type Nav = { title: string; links: [string, LucideIcon][] };
 const adminNav: Nav[] = [
   { title: '', links: [['overview', LayoutDashboard]] },
   { title: 'VẬN HÀNH', links: [['employees', UsersRound], ['attendance', Clock3], ['shifts', CalendarClock], ['timesheet', ClipboardList], ['approvals', ClipboardCheck]] },
-  { title: 'QUẢN TRỊ', links: [['devices', Smartphone], ['networks', Wifi], ['audit', ShieldCheck], ['settings', Settings]] },
+  { title: 'QUẢN TRỊ', links: [['devices', Smartphone], ['networks', Wifi], ['notifications', Bell], ['audit', ShieldCheck], ['settings', Settings]] },
 ];
 const employeeNav: [string, LucideIcon][] = [['home', House], ['history', History], ['myDevice', Smartphone], ['profile', UserRound]];
 const demoMode = import.meta.env.MODE === 'demo';

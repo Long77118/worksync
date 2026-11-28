@@ -1,6 +1,41 @@
 import { expect, test } from '@playwright/test';
 import { strFromU8, unzipSync } from 'fflate';
 
+test('quản trị: chỉnh lịch nhắc, xem trước, thử gửi và xóa mẫu', async ({ page }) => {
+  await page.goto('/#notifications');
+  await page.getByRole('button', { name: 'Chỉnh lịch nhắc' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('spinbutton', { name: 'Trước giờ vào ca (phút)' }).fill('12');
+  await dialog.getByRole('button', { name: 'Lưu thay đổi' }).click();
+  await expect(page.getByText('12 phút', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Thêm mẫu' }).click();
+  await dialog.getByLabel('Tiêu đề').fill('Ca mới sắp bắt đầu');
+  await dialog.getByLabel('Nội dung').fill('Thử mẫu nhắc chấm công tiếng Việt.');
+  await dialog.getByRole('button', { name: 'Lưu thay đổi' }).click();
+  await page.getByRole('button', { name: 'Xem trước Ca mới sắp bắt đầu', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Xem trước thông báo' })).toContainText('Thử mẫu nhắc chấm công tiếng Việt.');
+  await page.getByRole('button', { name: 'Gửi thông báo thử' }).click();
+  await expect(page.getByRole('row', { name: /Ca mới sắp bắt đầu.*Dịch vụ đã nhận/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Xóa mẫu Ca mới sắp bắt đầu', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Xóa mẫu', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Xem trước Ca mới sắp bắt đầu', exact: true })).toHaveCount(0);
+});
+
+test('nhân viên: lưu tùy chọn thông báo trong hồ sơ', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Chế độ demo' }).click();
+  await page.getByRole('button', { name: 'Hồ sơ', exact: true }).click();
+  const push = page.getByRole('checkbox', { name: 'Nhắc chấm công bằng push' });
+  await expect(push).not.toBeChecked();
+  await push.check();
+  await expect(push).toBeChecked();
+  const tone = page.getByRole('combobox', { name: 'Phong cách thông báo' });
+  await tone.selectOption('serious');
+  await expect(tone).toHaveValue('serious');
+  await page.getByRole('button', { name: 'Kiểm tra quyền' }).click();
+  await expect(page.getByText('Quyền trên thiết bị · Bản demo')).toBeVisible();
+});
+
 test('quản trị: duyệt một thiết bị và cập nhật trạng thái', async ({ page }, testInfo) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Tổng quan' })).toBeVisible();

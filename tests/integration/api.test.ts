@@ -7,6 +7,9 @@ import type { Device, Credential, Env } from '../../apps/api/src/models';
 import type { Database, Query, Transaction } from '../../apps/api/src/store';
 import { assignmentFor, assignmentKey, calculate, dayOffset, instant } from '../../packages/shared/attendance';
 import { employeeAuthEmail } from '../../packages/shared/accounts';
+import { builtInTemplates, defaultNotificationConfig, type NotificationLog } from '../../packages/shared/notifications';
+import { runNotifications } from '../../apps/api/src/notifications';
+import { notificationSubscriptionPath, type StoredSubscription } from '../../apps/api/src/notification-push';
 import type { Action, Attendance, Shift, User } from '../../packages/types';
 
 vi.mock('../../apps/api/src/identity', async importOriginal => {
@@ -266,6 +269,137 @@ describe('Đăng ký IP hiện tại', () => {
     const response = await api('/admin/networks', { as: 'adm', data: { name: 'IP cố định', enabled: true, cidr: '2001:db8:51:2::22' } });
     expect(response.status).toBe(201);
     expect(await response.json()).toMatchObject({ network: { cidr: '2001:db8:51:2::22/128' } });
+  });
+});
+describe('Thông báo nhắc chấm công', () => {
+  const installation = '2a43b7eb-ec5d-44de-8521-06196d3c1fef';
+  const subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/test', expirationTime: null,
+    keys: { p256dh: 'A'.repeat(87), auth: 'A'.repeat(22) } };
+  const path = notificationSubscriptionPath(employee.id, 'dev');
+  const mockSend = vi.fn<typeof import('../../apps/api/src/notification-push').sendWebPush>();
+  function clock(time: string, date = day) {
+    const at = instant(date, time);
+    vi.setSystemTime(new Date(at));
+    return at;
+  }
+  function sendAt(time: string, date = day) {
+    const at = clock(time, date);
+    return runNotifications(db, env, at, mockSend, () => at);
+  }
+  beforeEach(() => {
+    env.WEB_PUSH_PUBLIC_KEY = 'fixture-public';
+    env.WEB_PUSH_PRIVATE_KEY = 'fixture-private';
+    env.WEB_PUSH_SUBJECT = 'mailto:test@example.test';
+    mockSend.mockReset().mockResolvedValue({ accepted: true, detail: 'http_201' });
+    db.data.set(path, { ...subscription, installation, userId: employee.id, savedAt: now } satisfies StoredSubscription);
+    db.data.set('notificationPreferences/emp', { enabled: true, inApp: true, tone: 'fun' });
+  });
+  it('chống trùng khi nhiều lượt Cron chạy đồng thời và đổi mẫu sau đó', async () => {
+    await Promise.all([sendAt('07:50'), sendAt('07:50')]);
+    await sendAt('07:51');
+    await sendAt('08:05');
+    await sendAt('08:15');
+    expect(mockSend).toHaveBeenCalledTimes(3);
+    expect(new Set(mockSend.mock.calls.map(args => args[2].title)).size).toBe(3);
+    expect(await db.query<NotificationLog>('notificationLogs')).toHaveLength(3);
+  });
+  it('đọc giờ nhắc do admin chỉnh và bỏ qua khi đã chấm hoặc đang nghỉ phép', async () => {
+    db.data.set('notificationConfig/main', { ...defaultNotificationConfig, offsets: { ...defaultNotificationConfig.offsets, startBefore: 20 } });
+    await sendAt('07:40');
+    db.data.set('attendance/' + assignment.id, calculate(assignment, instant(day, '07:45'), null));
+    await sendAt('08:05');
+    db.data.set('notificationDaysOff/emp~' + day, { status: 'approved' });
+    await sendAt('16:55');
+    db.data.delete('notificationDaysOff/emp~' + day);
+    db.data.set('attendance/' + assignment.id, calculate(assignment, instant(day, '07:45'), instant(day, '17:00')));
+    await sendAt('17:10');
+    expect(mockSend).toHaveBeenCalledTimes(1);
+  });
+  it('kiểm tra chấm công ngay trước khi gọi push', async () => {
+    const original = db.getMany.bind(db);
+    const beforeSend = vi.spyOn(db, 'getMany').mockImplementation(async paths => {
+      if (paths.includes('notificationConfig/main') && !paths.some(path => path.startsWith('notificationJobs/'))) {
+        db.data.set('attendance/' + assignment.id, calculate(assignment, instant(day, '07:55'), null));
+      }
+      return original(paths);
+    });
+    await sendAt('08:05');
+    expect(beforeSend.mock.calls.some(([paths]) => paths.includes('notificationConfig/main')
+      && !paths.some(path => path.startsWith('notificationJobs/')))).toBe(true);
+    beforeSend.mockRestore();
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+  it('nhắc chấm ra cho ca qua đêm theo giờ Việt Nam và dừng khi sai ngày nghỉ', async () => {
+    const next = dayOffset(day, 1);
+    const night = assignmentFor({ id: 'night', name: 'Ca đêm', start: '22:00', end: '06:00', graceMinutes: 5 }, 'emp', day, 2);
+    db.data.set('shiftAssignments/' + night.id, night);
+    db.data.set('attendance/' + night.id, calculate(night, night.startsAt, null));
+    await sendAt('05:55', next);
+    db.data.set('notificationDaysOff/emp~' + next, { status: 'approved' });
+    await sendAt('06:10', next);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect((await db.query<NotificationLog>('notificationLogs'))[0]).toMatchObject({ at: instant(next, '05:55') });
+  });
+  it('thử lại có giới hạn, bỏ subscription 410 và không phát lại kết quả không xác nhận', async () => {
+    mockSend.mockResolvedValueOnce({ accepted: false, retryAfter: 60, detail: 'http_429' })
+      .mockResolvedValueOnce({ accepted: false, expired: true, detail: 'http_410' });
+    await sendAt('07:50');
+    await sendAt('07:51');
+    await sendAt('07:52');
+    expect(mockSend).toHaveBeenCalledTimes(2);
+    expect(await db.get(path)).toBeNull();
+    expect((await db.query<NotificationLog>('notificationLogs')).map(row => row.outcome)).toEqual(['retry', 'failed']);
+    db.data.set(path, { ...subscription, installation, userId: employee.id, savedAt: now });
+    mockSend.mockResolvedValueOnce({ accepted: false, detail: 'delivery_unconfirmed' });
+    await sendAt('08:05');
+    await sendAt('08:06');
+    expect(mockSend).toHaveBeenCalledTimes(3);
+  });
+  it('cấp quyền cho đúng thiết bị đã duyệt, không cho gửi đến tài khoản khác và xóa khi đăng xuất', async () => {
+    const settings = await api('/notifications/settings');
+    expect(await settings.json()).toMatchObject({ publicKey: 'fixture-public', preferences: { enabled: true } });
+    const register = { method: 'PUT', data: { installation, subscription } };
+    expect((await api('/notifications/subscription', { ...register, fingerprint: 'incorrect-fingerprint' })).status).toBe(403);
+    expect((await api('/notifications/subscription', register)).status).toBe(200);
+    expect((await api('/notifications/test', { data: { installation, userId: admin.id } })).status).toBe(400);
+    expect((await api('/notifications/test', { data: { installation, content: { title: 'Thử', message: 'Thử gửi' } } })).status).toBe(409);
+    expect((await api('/notifications/subscription', { method: 'DELETE', data: { installation } })).status).toBe(200);
+    expect(await db.get(path)).toBeNull();
+  });
+  it('thu hồi subscription cùng với thiết bị đã duyệt', async () => {
+    expect((await api('/admin/devices/dev/revoke', { as: 'adm', data: { reason: 'Thu hồi thiết bị cũ.' } })).status).toBe(200);
+    expect(await db.get(path)).toBeNull();
+    await sendAt('07:50');
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+  it('quản trị mẫu và lượt nhắc, chặn API quản trị cho nhân viên', async () => {
+    const root = '/admin/notifications';
+    expect((await api(root)).status).toBe(403);
+    const defaults = await api(root, { as: 'adm' });
+    expect(await defaults.json()).toMatchObject({ templates: expect.arrayContaining([builtInTemplates[0]]), config: defaultNotificationConfig });
+    const template = { group: 'before-in', tone: 'fun', title: 'Chào ca mới', message: 'Mở bảng công nha.' };
+    const created = await api(root + '/templates', { as: 'adm', data: template });
+    expect(created.status).toBe(201);
+    const { id } = await created.json() as { id: string };
+    expect((await api(root + '/templates/' + id, { as: 'adm', method: 'PUT', data: { ...template, title: 'Đã cập nhật' } })).status).toBe(200);
+    expect((await api(root + '/templates/' + id, { as: 'adm', method: 'DELETE' })).status).toBe(200);
+    expect((await api(root + '/templates/' + builtInTemplates[0].id, { as: 'adm', method: 'DELETE' })).status).toBe(200);
+    expect((await api(root + '/config', { as: 'adm', method: 'PUT', data: { ...defaultNotificationConfig, enabled: false } })).status).toBe(200);
+    await sendAt('07:50');
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+  it('chúc mừng trong app sau đủ các ca và dùng lại cùng thông báo khi tải lại', async () => {
+    const slotTwo = assignmentFor({ id: 'night', name: 'Ca tối', start: '19:00', end: '21:00', graceMinutes: 5 }, 'emp', day, 2);
+    db.data.set('shiftAssignments/' + slotTwo.id, slotTwo);
+    db.data.set('attendance/' + assignment.id, calculate(assignment, assignment.startsAt, assignment.endsAt));
+    clock('21:10');
+    const completed = '/employee/notifications/completed';
+    expect(await (await api(completed)).json()).toBeNull();
+    db.data.set('attendance/' + slotTwo.id, calculate(slotTwo, slotTwo.startsAt, slotTwo.endsAt));
+    const first = await (await api(completed)).json();
+    expect(first).toMatchObject({ date: day, template: { group: 'completed' } });
+    expect(await (await api(completed)).json()).toEqual(first);
+    expect(await db.query('notificationLogs')).toHaveLength(0);
   });
 });
 describe('Chấm công nhiều ca', () => {

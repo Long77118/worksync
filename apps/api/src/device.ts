@@ -14,6 +14,7 @@ import { audit, currentActor, defaultSettings, settingsPath, workState } from '.
 import { matchNetwork, networkPolicy } from './network';
 import type { Database, Reader, Transaction } from './store';
 import { eq } from './store';
+import { notificationSubscriptionPath } from './notification-push';
 
 const devicePath = (deviceId: string) => 'devices/' + deviceId;
 const credentialPath = (key: string) => 'webauthnCredentials/' + key;
@@ -90,6 +91,7 @@ export async function registrationOptions(env: Env, db: Database, actor: Actor, 
 }
 export async function retire(tx: Transaction, device: Device, state: 'revoked' | 'rejected', now: string) {
   tx.delete(credentialPath(device.credentialKey));
+  tx.delete(notificationSubscriptionPath(device.userId, device.id));
   tx.set(devicePath(device.id), { ...device, state, retiredAt: now, secretHash: '', fingerprintHash: undefined, fingerprintUntil: undefined });
 }
 export async function register(env: Env, db: Database, actor: Actor, input: z.infer<typeof enrollFinish>) {

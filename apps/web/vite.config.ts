@@ -16,7 +16,10 @@ export default defineConfig(({ mode }) => ({
         { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
       ],
     },
-    workbox: { globPatterns: ['**/*.{html,js,css,png,svg,woff2}'], maximumFileSizeToCacheInBytes: 3000000 },
+    workbox: {
+      importScripts: ['/notification-sw.js'],
+      globPatterns: ['**/*.{html,js,css,png,svg,woff2}'], maximumFileSizeToCacheInBytes: 3000000,
+    },
   })],
   server: { fs: { allow: ['.', '../../packages', '../../node_modules/@fontsource/be-vietnam-pro']
     .map(path => fileURLToPath(new URL(path, import.meta.url))) } },

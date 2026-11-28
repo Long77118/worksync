@@ -5,6 +5,7 @@ import { employeePasswordMin, passwordMax } from '../../../packages/shared/accou
 import { chooseAction, dayOffset, duration, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
 import { errorText, type Client, UIError } from './client';
 import { adjustmentFields, adjustmentInput } from './admin';
+import { CompletedWorkNotification, NotificationControls } from './notifications';
 import { Status, statusFor } from './overview';
 import { asText, Avatar, Badge, dd, hm, hms, Loading, longDate, type ModalContent, Notice, PageTitle, queryDays, shiftLabel, Table, ValidationMark } from './ui';
 
@@ -83,6 +84,7 @@ function Home({ client, session, home, online, notify, refresh }: Props) {
         <div className="card-note">{row?.checkOut ? 'Bạn đã hoàn tất ca.' : 'Chưa đến thời gian chấm công hoặc ca đã kết thúc.'}</div>}
       {todayIds.size > 0 && <div className="card-note">Tổng giờ các ca đã hoàn tất hôm nay · <b>{duration(todayMinutes)}</b></div>}
     </section>
+    <CompletedWorkNotification client={client} now={session.now} />
   </>;
 }
 interface History { assignments: Assignment[]; records: Attendance[]; requests: AttendanceRequest[] }
@@ -217,6 +219,7 @@ function Profile({ session, client, open, notify, theme, setTheme }: Props) {
       <div className="profile-actions">{!client.demo && <button className="button" onClick={change}>Đổi mật khẩu</button>}
         <button className="button" onClick={() => void client.signOut().catch(error => notify(errorText(error), true))}><LogOut size={16} /> Đăng xuất</button></div>
     </section>
+    {session.user.role === 'employee' && <NotificationControls client={client} notify={notify} />}
   </>;
 }
 export function EmployeePage(props: Props) {

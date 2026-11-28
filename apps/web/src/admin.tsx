@@ -8,12 +8,13 @@ import { assignmentSlots, dayOffset, duration, workDate } from '../../../package
 import type { Client } from './client';
 import { errorText, UIError } from './client';
 import { saveWorkbook, timesheetRows } from './excel';
+import { AdminNotifications } from './notifications';
 import { auditLabel, Overview, Person, personName, Status, statusFor, statusLabel } from './overview';
 import { asText, Badge, dd, hm, localTime, type ModalContent, type Field, Notice, PageTitle, queryDays, shiftLabel, Table } from './ui';
 
 export const adminTitle: Record<string, string> = {
   overview: 'Tổng quan', employees: 'Nhân viên', attendance: 'Chấm công', devices: 'Thiết bị', networks: 'Mạng làm việc',
-  shifts: 'Ca làm việc', timesheet: 'Bảng công', approvals: 'Yêu cầu phê duyệt', audit: 'Nhật ký bảo mật', settings: 'Cài đặt',
+  shifts: 'Ca làm việc', timesheet: 'Bảng công', approvals: 'Yêu cầu phê duyệt', notifications: 'Thông báo', audit: 'Nhật ký bảo mật', settings: 'Cài đặt',
 };
 interface Props {
   page: string; client: Client; data: AdminSnapshot; session: Session; navigate(page: string): void;
@@ -366,6 +367,8 @@ export function AdminPage(props: Props) {
   if (page === 'shifts') return <Shifts {...props} />;
   if (page === 'attendance' || page === 'timesheet') return <AttendancePage {...props} key={page} />;
   if (page === 'approvals') return <Approvals {...props} />;
+  if (page === 'notifications') return <AdminNotifications client={props.client} open={props.open} notify={props.notify}
+    person={uid => uid === session.user.id ? session.user.name : personName(data.staff, uid)} />;
   if (page === 'audit') return <Audit {...props} />;
   return <SettingsPage {...props} />;
 }

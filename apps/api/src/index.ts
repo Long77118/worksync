@@ -14,6 +14,8 @@ import {
   saveNetwork, saveSettings, saveShift, securityHistory, snapshot, updateEmployee,
 } from './admin';
 import { cleanup } from './maintenance';
+import { notificationRoutes } from './notification-routes';
+import { cleanupNotifications, runNotifications } from './notifications';
 import type { Assignment, AttendanceRequest } from '../../../packages/types';
 import { requestedTimesFit } from '../../../packages/shared/attendance';
 import {
@@ -163,6 +165,7 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
   app.put('/v1/admin/attendance/:id', async c => c.json(await directAdjust(c.var.db, c.var.actor, param(c), await body(c, adjustmentForm))));
   app.post('/v1/admin/attendance-requests/:id', async c => c.json(await reviewAdjustment(c.var.db, c.var.actor, param(c), await body(c, decisionForm))));
   app.put('/v1/admin/settings', async c => c.json(await saveSettings(c.var.db, c.var.actor, await body(c, settingsForm))));
+  app.route('/v1', notificationRoutes);
   app.notFound(c => c.json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy chức năng.' } }, 404));
   app.onError(async (error, c) => {
     if (error instanceof AppError) {
@@ -183,6 +186,10 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
 const api = createApp();
 export default {
   fetch: api.fetch,
-  scheduled: async (_event: unknown, env: Env) => cleanup(new Firestore(env)),
+  scheduled: async (event: { cron: string }, env: Env) => {
+    const db = new Firestore(env);
+    if (event.cron === '* * * * *') await runNotifications(db, env);
+    else await Promise.all([cleanup(db), cleanupNotifications(db)]);
+  },
 };
 

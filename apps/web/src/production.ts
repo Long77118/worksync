@@ -7,6 +7,7 @@ import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequest
 import type { Attendance, DeviceView } from '../../../packages/types';
 import { employeeAuthEmail, isEmployeeAuthEmail, normalizePhone } from '../../../packages/shared/accounts';
 import { type Call, type Client, UIError } from './client';
+import { disconnectBrowserPush } from './notification-client';
 
 const config = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY, authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
@@ -81,7 +82,11 @@ export function firebaseClient(): Client {
       signal = undefined;
       await signInWithEmailAndPassword(needed(), phone ? await employeeAuthEmail(phone) : value, password);
     },
-    signOut: async () => { signal = undefined; await signOut(needed()); },
+    signOut: async () => {
+      await disconnectBrowserPush(call);
+      signal = undefined;
+      await signOut(needed());
+    },
     reset: async email => {
       if (isEmployeeAuthEmail(email)) throw new UIError('Hãy liên hệ quản trị viên để đặt lại mật khẩu tài khoản số điện thoại.');
       await sendPasswordResetEmail(needed(), email);

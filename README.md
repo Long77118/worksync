@@ -24,6 +24,30 @@ Xem [hướng dẫn staging GitHub → Cloudflare → Firebase](docs/staging.md)
 3. Khởi tạo quản trị viên bằng `npm run admin:init -- PROJECT_ID ADMIN_EMAIL "Tên quản trị viên"`.
 4. Sau khi triển khai, đăng nhập bằng quản trị viên, thêm mạng đầu tiên, tạo ca, tạo nhân viên và phân ca. Nhân viên đăng ký passkey, sau đó quản trị viên duyệt thiết bị.
 
+## Thông báo nhắc chấm công
+
+WorkSync gửi **Web Push** đã mã hóa bằng VAPID từ Cloudflare Worker đến endpoint mà trình duyệt cấp, kể cả endpoint do FCM vận hành. Dự án Firebase dùng Authentication và Firestore hiện có. Bạn có thể bỏ qua bước bật Firebase Cloud Messaging API, Firebase Messaging SDK và tạo service account riêng cho FCM. [Web Push và VAPID](https://github.com/block65/webcrypto-web-push/tree/master/packages/web-push)
+
+1. Tạo một cặp VAPID riêng cho từng môi trường bằng `npx --yes web-push generate-vapid-keys --json`. Giữ cùng một cặp khóa qua các lần triển khai. Sau khi đổi khóa, người dùng cần đăng ký lại trên thiết bị.
+2. Cấu hình các biến sau trên **Worker**, ví dụ bằng `npx wrangler secret put WEB_PUSH_PRIVATE_KEY --config apps/api/wrangler.toml --env staging`. Dùng cùng cách cho hai biến còn lại hoặc đặt khóa công khai và địa chỉ liên hệ trong cấu hình biến của Worker. Lưu khóa riêng trong Cloudflare Secrets hoặc môi trường phát triển cục bộ đã được Git bỏ qua. Frontend lấy khóa công khai qua API sau khi đăng nhập.
+
+   | Biến | Giá trị |
+   | --- | --- |
+   | `WEB_PUSH_PUBLIC_KEY` | VAPID public key dạng base64url |
+   | `WEB_PUSH_PRIVATE_KEY` | VAPID private key tương ứng dạng base64url |
+   | `WEB_PUSH_SUBJECT` | Địa chỉ liên hệ dạng `mailto:...` hoặc URL HTTPS |
+
+3. Triển khai Worker và Pages trên HTTPS. `apps/api/wrangler.toml` bật Cron `* * * * *` cho staging và production, cùng Cron dọn dữ liệu hiện có. Cloudflare chạy Cron theo UTC. Công thức nhắc dùng mốc UTC của từng ca và ngày công theo `Asia/Ho_Chi_Minh`. Khi VAPID chưa cấu hình, Cron bỏ qua phần gửi push. [Cấu hình Cloudflare Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
+4. Giữ chỉ mục một trường cho `shiftAssignments.startsAt`, `shiftAssignments.endsAt`, `notificationJobs.nextAt` và `notificationLogs.at`. Firestore Standard tạo các chỉ mục này theo mặc định. Nếu đã miễn chỉ mục cho các trường này hoặc dùng Enterprise, tạo chỉ mục tương đương trước khi chạy. Dọn dữ liệu sử dụng thêm `notificationJobs.dueAt`, `notificationJobs.at` và `notificationHistory.updatedAt`. [Chỉ mục Firestore](https://firebase.google.com/docs/firestore/query-data/index-overview)
+5. Quản trị viên mở **Thông báo** để chỉnh sáu mốc gửi, quản lý kho mẫu và thử gửi đến trình duyệt hiện tại. Nhân viên dùng thiết bị đã duyệt, mở **Hồ sơ → Thông báo**, rồi bật nhắc chấm công để cấp quyền. Trên iOS/iPadOS 16.4 trở lên, thêm WorkSync vào Màn hình chính và mở từ biểu tượng đã thêm trước khi cấp quyền. [Web Push trên iPhone và iPad](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)
+
+### Dữ liệu nghỉ và cách gửi
+
+- Ngày không có ca đã phân không phát sinh nhắc. Repo chưa có module duyệt nghỉ. Để kết nối nguồn nghỉ đã duyệt, ghi `notificationDaysOff/{uid}~{YYYY-MM-DD}` với trường `status` bằng `approved`. Ghi từng ngày theo giờ Việt Nam qua hệ thống có quyền server. Xóa bản ghi hoặc đổi trạng thái khi hủy duyệt. Cron kiểm tra ngày bắt đầu ca và ngày gửi, kể cả ca qua đêm.
+- `notificationSubscriptions` lưu đăng ký theo thiết bị. `notificationPreferences` lưu lựa chọn người dùng, `notificationConfig/main` lưu công tắc và các mốc, `notificationTemplates` lưu mẫu thêm hoặc ghi đè. `notificationJobs` chống gửi trùng, `notificationHistory` theo dõi nội dung đã dùng và `notificationLogs` ghi phản hồi dịch vụ push.
+- Cron chỉ lấy ca đến hạn theo giờ bắt đầu/kết thúc, gửi tối đa 24 lượt mỗi lần chạy và xét lại các mốc trong cửa sổ 4 phút. Lỗi tạm thời có phản hồi rõ ràng được thử tối đa 3 lần trong cửa sổ này. Kết quả mạng chưa xác nhận được ghi lỗi và giữ khóa lượt gửi để tránh phát lại. Khi dịch vụ nhận push, Android/iOS vẫn có thể trì hoãn hiển thị theo cài đặt thiết bị.
+- Khi nghiệm thu trên staging, gửi một thông báo thử trong mỗi trạng thái mở ứng dụng, đưa vào nền và đóng cửa sổ ứng dụng. Bấm thông báo để kiểm tra mở màn hình chấm công, rồi đăng xuất hoặc thu hồi thiết bị và kiểm tra đăng ký bị gỡ. Bản demo mô phỏng cài đặt và lịch sử gửi trong tab. Lời chúc hoàn thành mặc định hiển thị trong app sau khi đủ giờ vào/ra của mọi ca trong ngày.
+
 ## Kiểm tra
 
 ```sh

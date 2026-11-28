@@ -8,6 +8,7 @@ import type {
 import { adjustmentForm, assignmentForm, employeeForm } from '../../../packages/validation';
 import type { Call, Client } from './client';
 import { UIError } from './client';
+import { demoNotifications } from './notification-demo';
 
 const boot = Date.now();
 const demoDate = '2026-11-27';
@@ -105,6 +106,7 @@ function restore() {
 }
 export function demoClient(): Client {
   const data = restore();
+  const notifications = demoNotifications();
   let role: Role = 'admin';
   let signed = true;
   const watchers = new Set<(value: boolean) => void>();
@@ -149,6 +151,9 @@ export function demoClient(): Client {
       return session as T;
     }
     if (role === 'employee' && !user().enabled) throw new UIError('Tài khoản đang bị vô hiệu hóa.');
+    if (/^\/(?:admin\/|employee\/)?notifications(?:\/|$)/.test(path.pathname)) {
+      return notifications(path.pathname, method, input, user(), now(), data.attendance, data.assignments) as T;
+    }
     const inRange = (date: string) => date >= (path.searchParams.get('from') ?? '') && date <= (path.searchParams.get('to') ?? '9999');
     const attendanceInRange = (uid?: string) => {
       const scope = (row: { userId: string }) => !uid || row.userId === uid;
