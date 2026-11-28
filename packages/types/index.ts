@@ -4,7 +4,7 @@ export type Decision = 'pending' | 'approved' | 'rejected';
 export type Action = 'in' | 'out';
 
 export interface User {
-  id: string; name: string; email: string; role: Role; enabled: boolean; team: string;
+  id: string; name: string; email?: string; phone?: string; role: Role; enabled: boolean; team: string;
   createdAt: string; activeDeviceId?: string; pendingDeviceId?: string; validAfter?: number;
   provisioning?: boolean;
 }

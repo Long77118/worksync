@@ -2,6 +2,7 @@ import type { z } from 'zod';
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, Settings, Shift, User,
 } from '../../../packages/types';
+import { employeeAuthEmail } from '../../../packages/shared/accounts';
 import { assignmentFor, assignmentKey, assignmentSlots, calculate, dayOffset, instant, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
 import type { adjustmentForm, assignmentForm, decisionForm, employeeForm, employeeUpdate, networkForm, shiftForm } from '../../../packages/validation';
 import { audit, currentActor, datedWork, defaultSettings, settingsPath } from './records';
@@ -18,7 +19,8 @@ const shiftPath = (id: string) => 'shifts/' + id;
 const assignmentPath = (id: string) => 'shiftAssignments/' + id;
 const requestPath = (id: string) => 'attendanceRequests/' + id;
 const devicePath = (id: string) => 'devices/' + id;
-const publicUser = ({ id, name, email, role, enabled, team, createdAt }: User): User => ({ id, name, email, role, enabled, team, createdAt });
+const publicUser = ({ id, name, email, phone, role, enabled, team, createdAt }: User): User =>
+  ({ id, name, email, phone, role, enabled, team, createdAt });
 
 export async function snapshot(db: Database, range: { from: string; to: string }, sourceIp: string | null): Promise<AdminSnapshot> {
   const [users, work, recentDevices, recentDeviceRequests, recentAttendanceRequests, audits, networks, shifts, settings,
@@ -53,26 +55,29 @@ export function securityHistory(db: Database, range: { from: string; to: string 
   return db.query<Audit>('auditLogs', options);
 }
 export async function addEmployee(env: Env, db: Database, actor: Actor, input: z.infer<typeof employeeForm>) {
-  const id = 'ws_' + (await digest(input.email)).slice(0, 40);
+  const loginEmail = await employeeAuthEmail(input.phone);
+  const id = 'ws_phone_' + (await digest(input.phone)).slice(0, 40);
   const user = await db.transaction(async tx => {
     await currentActor(tx, actor, true);
     const old = await tx.get<User>(userPath(id));
-    if (old && (!old.provisioning || old.role !== 'employee' || old.email !== input.email)) throw conflict('Email đã có trong WorkSync.');
+    if (old && (!old.provisioning || old.role !== 'employee' || old.phone !== input.phone)) {
+      throw conflict('Số điện thoại đã có trong WorkSync.');
+    }
     if (old) return old;
-    const row: User = { id, name: input.name, team: input.team, email: input.email,
+    const row: User = { id, name: input.name, team: input.team, phone: input.phone,
       enabled: false, role: 'employee', provisioning: true, createdAt: iso() };
     tx.set(userPath(id), row, true);
     audit(tx, actor.user.id, 'employee.provisioning', id);
     return row;
   });
   const existingAccount = await lookupAccount(env, id);
-  if (existingAccount && existingAccount.email !== input.email) throw conflict('Không thể liên kết tài khoản Firebase này.');
+  if (existingAccount && existingAccount.email !== loginEmail) throw conflict('Không thể liên kết tài khoản Firebase này.');
   if (!existingAccount) {
     try {
-      await createAccount(env, user, input.password);
+      await createAccount(env, user, loginEmail, input.password);
     } catch (error) {
       const existing = await lookupAccount(env, id);
-      if (!existing || existing.email !== input.email) {
+      if (!existing || existing.email !== loginEmail) {
         if (error instanceof AppError && error.status === 409) {
           await db.transaction(async tx => {
             const staged = await tx.get<User>(userPath(id));

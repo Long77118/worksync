@@ -5,7 +5,7 @@ import {
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, Network, Role, Session, Settings, Shift, User,
 } from '../../../packages/types';
-import { adjustmentForm, assignmentForm } from '../../../packages/validation';
+import { adjustmentForm, assignmentForm, employeeForm } from '../../../packages/validation';
 import type { Call, Client } from './client';
 import { UIError } from './client';
 
@@ -14,6 +14,7 @@ const demoDate = '2026-11-27';
 const initialNow = Date.parse(instant(demoDate, '10:24'));
 const now = () => new Date(initialNow + Date.now() - boot).toISOString();
 const createId = () => crypto.randomUUID();
+const samplePhone = (index: number) => '+1202555' + String(101 + index).padStart(4, '0');
 const admin: User = { id: 'demo-admin', name: 'Trần Minh', email: 'admin@example.test', team: 'Vận hành', role: 'admin', enabled: true, createdAt: now() };
 const people = [
   ['Nguyễn Hà Linh', 'Vận hành'], ['Lê Anh Tuấn', 'Bán hàng'], ['Phạm Thảo Vy', 'Kho vận'], ['Trần Hoàng Nam', 'Bán hàng'],
@@ -32,7 +33,7 @@ const shifts: Shift[] = [
 
 function seed(): AdminSnapshot {
   const staff = people.map(([name, team], i): User => ({
-    id: 'emp' + (i + 1), name, team, email: 'nhanvien' + (i + 1) + '@example.test',
+    id: 'emp' + (i + 1), name, team, phone: samplePhone(i),
     role: 'employee', enabled: true, createdAt: instant('2026-11-01', '08:00'),
   }));
   const assignments: Assignment[] = [];
@@ -85,6 +86,11 @@ function restore() {
     const stored = sessionStorage.getItem('ws:demo:v1');
     if (stored) {
       const data = JSON.parse(stored) as AdminSnapshot;
+      data.staff = data.staff.map(user => {
+        const old = /^nhanvien(\d+)@example\.test$/.exec(user.email ?? '');
+        if (!old || user.phone || user.id !== 'emp' + old[1]) return user;
+        return { ...user, email: undefined, phone: samplePhone(Number(old[1]) - 1) };
+      });
       data.assignments = data.assignments.map(shift => ({ ...shift, slot: shift.slot ?? 1 }));
       const requests = new Map<string, AttendanceRequest>();
       for (const request of data.attendanceRequests) {
@@ -178,8 +184,11 @@ export function demoClient(): Client {
     if (collection === 'employees') {
       if (id) Object.assign(data.staff.find(x => x.id === id) ?? {}, input);
       else {
-        if (data.staff.some(u => u.email === input.email)) throw new UIError('Email đã có trong WorkSync.');
-        data.staff.push({ id: createId(), name: String(input.name), email: String(input.email), team: String(input.team), createdAt: now(), role: 'employee', enabled: true });
+        const parsed = employeeForm.safeParse(input);
+        if (!parsed.success) throw new UIError('Kiểm tra số điện thoại và nhập mật khẩu tối thiểu 7 ký tự.');
+        const { name, phone, team } = parsed.data;
+        if (data.staff.some(u => u.phone === phone)) throw new UIError('Số điện thoại đã có trong WorkSync.');
+        data.staff.push({ id: createId(), name, phone, team, createdAt: now(), role: 'employee', enabled: true });
       }
     } else if (collection === 'devices' && operation === 'revoke') {
       const target = data.devices.find(x => x.id === id);
@@ -242,7 +251,7 @@ export function demoClient(): Client {
   };
   return {
     demo: true, configured: true, watch: cb => { watchers.add(cb); cb(signed); return () => { watchers.delete(cb); }; },
-    signIn: async email => { role = email.startsWith('admin') ? 'admin' : 'employee'; signed = true; emit(); },
+    signIn: async identifier => { role = identifier.startsWith('admin') ? 'admin' : 'employee'; signed = true; emit(); },
     signOut: async () => { signed = false; emit(); }, reset: async () => {}, password: async () => {},
     switchRole: next => { role = next; signed = true; emit(); },
     call,

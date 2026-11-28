@@ -14,7 +14,7 @@ async function identity<T>(env: Env, operation: string, data: object): Promise<T
   });
   if (!res.ok) {
     const error = await res.json().catch(() => ({})) as { error?: { message?: string } };
-    if (['EMAIL_EXISTS', 'LOCAL_ID_EXISTS'].includes(error.error?.message ?? '')) throw conflict('Email hoặc tài khoản đã tồn tại.');
+    if (['EMAIL_EXISTS', 'LOCAL_ID_EXISTS'].includes(error.error?.message ?? '')) throw conflict('Tài khoản đã tồn tại.');
     if (res.status === 400 && error.error?.message?.includes('PASSWORD')) throw new AppError(400, 'PASSWORD', 'Mật khẩu không đáp ứng chính sách Firebase.');
     throw new AppError(503, 'IDENTITY', 'Dịch vụ tài khoản chưa phản hồi. Vui lòng thử lại.');
   }
@@ -23,9 +23,9 @@ async function identity<T>(env: Env, operation: string, data: object): Promise<T
 export async function lookupAccount(env: Env, uid: string) {
   return (await identity<{ users?: FirebaseAccount[] }>(env, 'lookup', { localId: [uid] })).users?.[0] ?? null;
 }
-export async function createAccount(env: Env, user: User, password: string) {
+export async function createAccount(env: Env, user: User, loginEmail: string, password: string) {
   await identity(env, '', { localId: user.id,
-    email: user.email, password, displayName: user.name, disabled: false });
+    email: loginEmail, password, displayName: user.name, disabled: false });
 }
 export async function changeAccount(env: Env, uid: string, disabled: boolean, validAfter?: number) {
   await identity(env, 'update', { localId: uid, disableUser: disabled, validSince: validAfter?.toString() });

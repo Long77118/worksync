@@ -1,12 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../apps/api/src/index';
-import { checkActor } from '../../apps/api/src/identity';
+import { checkActor, createAccount, lookupAccount } from '../../apps/api/src/identity';
 import { AppError } from '../../apps/api/src/http';
 import { digest, hmac, verifyFirebase } from '../../apps/api/src/crypto';
 import type { Device, Credential, Env } from '../../apps/api/src/models';
 import type { Database, Query, Transaction } from '../../apps/api/src/store';
 import { assignmentFor, assignmentKey, dayOffset, instant } from '../../packages/shared/attendance';
+import { employeeAuthEmail } from '../../packages/shared/accounts';
 import type { Action, Attendance, Shift, User } from '../../packages/types';
+
+vi.mock('../../apps/api/src/identity', async importOriginal => {
+  const identity = await importOriginal<typeof import('../../apps/api/src/identity')>();
+  return { ...identity, createAccount: vi.fn<typeof identity.createAccount>(), lookupAccount: vi.fn<typeof identity.lookupAccount>() };
+});
 
 vi.mock('@simplewebauthn/server', async importOriginal => {
   const lib = await importOriginal<typeof import('@simplewebauthn/server')>();
@@ -71,6 +77,8 @@ let app: ReturnType<typeof createApp>;
 
 beforeEach(async () => {
   vi.setSystemTime(new Date(now));
+  vi.mocked(createAccount).mockReset().mockResolvedValue(undefined);
+  vi.mocked(lookupAccount).mockReset().mockResolvedValue(null);
   db = new MemoryDb();
   env = { APP_ENV: 'development', WEB_ORIGIN: 'http://localhost:5173', API_ORIGIN: 'http://localhost:8787', RP_ID: 'localhost',
     FIREBASE_PROJECT_ID: 'dev-test', GOOGLE_SERVICE_EMAIL: '', GOOGLE_PRIVATE_KEY: '',
@@ -149,6 +157,30 @@ describe('Xác thực và phân quyền API', () => {
     const request = await api('/admin/attendance/emp', { method: 'PUT', data: { assignmentId: assignment.id, checkIn: now, checkOut: null, reason: 'Có lỗi giờ vào.' } });
     expect(request.status).toBe(403);
     expect(await db.query('attendance')).toHaveLength(0);
+  });
+});
+describe('Cấp tài khoản nhân viên bằng số điện thoại', () => {
+  const draft = { name: 'Nhân viên mới', team: 'Vận hành', phone: '0912345678', password: 'abcdefg' };
+  it('chỉ quản trị viên cấp được tài khoản và lưu số thay cho định danh Firebase', async () => {
+    expect((await api('/admin/employees', { data: draft })).status).toBe(403);
+    expect((await api('/admin/employees', { as: 'adm', data: { ...draft, password: 'abcdef' } })).status).toBe(400);
+    expect(createAccount).not.toHaveBeenCalled();
+    const created = await api('/admin/employees', { as: 'adm', data: draft });
+    expect(created.status).toBe(201);
+    const user = await created.json() as User;
+    expect(user).toMatchObject({ phone: '+84912345678', role: 'employee', enabled: true });
+    expect(user).not.toHaveProperty('email');
+    expect(await db.get('users/' + user.id)).not.toHaveProperty('password');
+    expect(createAccount).toHaveBeenCalledExactlyOnceWith(env, expect.objectContaining({ id: user.id }), await employeeAuthEmail(user.phone!), draft.password);
+    expect((await api('/admin/employees', { as: 'adm', data: { ...draft, phone: '+84 912 345 678' } })).status).toBe(409);
+    expect(createAccount).toHaveBeenCalledTimes(1);
+  });
+  it('đưa số điện thoại vào hồ sơ phiên và tên tài khoản passkey', async () => {
+    db.data.set('users/emp', { ...employee, email: undefined, phone: '+84912345678' });
+    expect(await (await api('/session')).json()).toMatchObject({ user: { phone: '+84912345678' } });
+    const response = await api('/device/register/options', { data: { label: 'Điện thoại mới', reason: 'Đổi thiết bị làm việc.', fingerprint } });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ options: { user: { name: '+84912345678' } } });
   });
 });
 describe('Đăng ký IP hiện tại', () => {

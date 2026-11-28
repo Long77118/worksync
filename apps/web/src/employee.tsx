@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, CalendarDays, ChevronLeft, ChevronRight, Clock3, Fingerprint, LogIn, LogOut, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
 import type { Assignment, Attendance, AttendanceRequest, EmployeeHome, Session } from '../../../packages/types';
+import { employeePasswordMin, passwordMax } from '../../../packages/shared/accounts';
 import { chooseAction, dayOffset, duration, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
 import { errorText, type Client, UIError } from './client';
 import { adjustmentFields, adjustmentInput } from './admin';
@@ -200,15 +201,17 @@ function MyDevice({ session, client, open }: Props) {
   </>;
 }
 function Profile({ session, client, open, notify, theme, setTheme }: Props) {
+  const minimum = session.user.role === 'employee' ? employeePasswordMin : 12;
   const change = () => open({
     title: 'Đổi mật khẩu', fields: [
-      { name: 'current', label: 'Mật khẩu hiện tại', type: 'password' }, { name: 'new', label: 'Mật khẩu mới', type: 'password', minLength: 12, maxLength: 128 },
+      { name: 'current', label: 'Mật khẩu hiện tại', type: 'password' },
+      { name: 'new', label: 'Mật khẩu mới', type: 'password', minLength: minimum, maxLength: passwordMax, placeholder: 'Tối thiểu ' + minimum + ' ký tự' },
     ], run: async form => { await client.password(asText(form, 'current'), asText(form, 'new')); },
   });
   return <>
     <PageTitle title="Hồ sơ cá nhân" subtitle="Quản lý tài khoản và giao diện." />
     <section className="card employee-card profile-card"><div className="profile-user">
-      <Avatar name={session.user.name} /><div><h2>{session.user.name}</h2><p>{session.user.email}</p></div></div>
+      <Avatar name={session.user.name} /><div><h2>{session.user.name}</h2><p>{session.user.phone ?? session.user.email}</p></div></div>
       <dl className="details"><dt>Bộ phận</dt><dd>{session.user.team}</dd><dt>Vai trò</dt><dd>{session.user.role === 'admin' ? 'Quản trị viên' : 'Nhân viên'}</dd>
         <dt>Giao diện</dt><dd><select aria-label="Giao diện" value={theme} onChange={e => setTheme(e.target.value)}><option value="system">Theo thiết bị</option><option value="light">Sáng</option><option value="dark">Tối</option></select></dd></dl>
       <div className="profile-actions">{!client.demo && <button className="button" onClick={change}>Đổi mật khẩu</button>}

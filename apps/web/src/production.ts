@@ -5,6 +5,7 @@ import {
 } from '@firebase/auth';
 import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
 import type { Attendance, DeviceView } from '../../../packages/types';
+import { employeeAuthEmail, isEmployeeAuthEmail, normalizePhone } from '../../../packages/shared/accounts';
 import { type Call, type Client, UIError } from './client';
 
 const config = {
@@ -73,12 +74,21 @@ export function firebaseClient(): Client {
       callback(false);
       return () => {};
     },
-    signIn: async (email, password) => { signal = undefined; await signInWithEmailAndPassword(needed(), email, password); },
+    signIn: async (identifier, password) => {
+      const value = identifier.trim().toLowerCase();
+      const phone = normalizePhone(value);
+      if (!phone && (!value.includes('@') || isEmployeeAuthEmail(value))) throw new UIError('Hãy nhập số điện thoại hoặc email đã đăng ký.');
+      signal = undefined;
+      await signInWithEmailAndPassword(needed(), phone ? await employeeAuthEmail(phone) : value, password);
+    },
     signOut: async () => { signal = undefined; await signOut(needed()); },
-    reset: async email => sendPasswordResetEmail(needed(), email),
+    reset: async email => {
+      if (isEmployeeAuthEmail(email)) throw new UIError('Hãy liên hệ quản trị viên để đặt lại mật khẩu tài khoản số điện thoại.');
+      await sendPasswordResetEmail(needed(), email);
+    },
     password: async (current, next) => {
       const user = signed();
-      if (!user.email) throw new UIError('Tài khoản chưa có địa chỉ email.');
+      if (!user.email) throw new UIError('Không thể xác minh lại tài khoản này.');
       await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, current));
       await updatePassword(user, next);
       await user.getIdToken(true);

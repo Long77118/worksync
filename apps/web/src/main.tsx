@@ -34,12 +34,12 @@ function Login({ client, notice }: { client: Client; notice?: string }) {
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault(); setBusy(true); setError(''); setMessage('');
     const data = new FormData(e.currentTarget);
-    const email = String(data.get('email') ?? '').trim();
+    const identifier = String(data.get('identifier') ?? '').trim();
     try {
       if (mode === 'reset') {
-        await client.reset(email);
+        await client.reset(identifier);
         setMessage('Nếu tài khoản tồn tại, bạn sẽ nhận được email đặt lại mật khẩu.');
-      } else await client.signIn(email, String(data.get('password') ?? ''));
+      } else await client.signIn(identifier, String(data.get('password') ?? ''));
     } catch (e) { setError(errorText(e)); }
     finally { setBusy(false); }
   }
@@ -49,11 +49,13 @@ function Login({ client, notice }: { client: Client; notice?: string }) {
     <div className="login-visual"><Brand /><div><span><ShieldCheck size={42} /></span><h1>Chấm công nội bộ</h1><p>Quản lý ca làm, giờ công và thiết bị của đội ngũ.</p></div></div>
     <div className="login-main"><div className="login-form card">
       <Brand /><h2>{mode === 'signin' ? 'Đăng nhập WorkSync' : 'Đặt lại mật khẩu'}</h2>
-      <p>{mode === 'signin' ? 'Sử dụng tài khoản do quản trị viên cấp.' : 'Nhập email công việc để nhận liên kết đặt lại.'}</p>
+      <p>{mode === 'signin' ? 'Sử dụng tài khoản do quản trị viên cấp.' : 'Tài khoản số điện thoại cần liên hệ quản trị viên để đặt lại mật khẩu.'}</p>
       {notice && <Notice>{notice}</Notice>}
       {!client.configured && <Notice>Ứng dụng chưa được kết nối với Firebase và API WorkSync.</Notice>}
       <form onSubmit={submit}>
-        <label className="field">Email công việc<input name="email" type="email" autoComplete="username" required placeholder="ten@congty.vn" /></label>
+        <label className="field">{mode === 'signin' ? 'Số điện thoại hoặc email' : 'Email công việc'}
+          <input name="identifier" type={mode === 'signin' ? 'text' : 'email'} autoComplete="username" autoCapitalize="none" spellCheck={false}
+            required placeholder={mode === 'signin' ? '0912345678 hoặc ten@congty.vn' : 'ten@congty.vn'} /></label>
         {mode === 'signin' && <label className="field">Mật khẩu<input name="password" type="password" autoComplete="current-password" required /></label>}
         {error && <p className="form-error" role="alert">{error}</p>}
         {message && <p className="form-message" role="status">{message}</p>}

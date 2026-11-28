@@ -15,7 +15,7 @@ try {
   for (const [i, name] of names.entries()) {
     const uid = 'seed_staff_' + (i + 1);
     const id = uid + '~' + today;
-    entries.push(['users/' + uid, { id: uid, name, email: uid + '@example.test', team: 'Dữ liệu giả', enabled: false, role: 'employee', createdAt }]);
+    entries.push(['users/' + uid, { id: uid, name, phone: '+1202555010' + (i + 1), team: 'Dữ liệu giả', enabled: false, role: 'employee', createdAt }]);
     const startsAt = new Date(today + 'T08:00:00+07:00').toISOString();
     const endsAt = new Date(today + 'T17:00:00+07:00').toISOString();
     entries.push(['shiftAssignments/' + id, { id, userId: uid, shiftId: shift.id, name: shift.name, date: today, slot: 1, startsAt, endsAt, graceMinutes: 5 }]);

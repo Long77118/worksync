@@ -44,6 +44,20 @@ test('quản trị: chọn thứ tự ca 2 và 3 cho cùng một nhân viên', a
   await expect(afternoon).toBeVisible();
   await expect(page.getByRole('row', { name: /Nguyễn Hà Linh.*Ca 3 · Ca đêm/ })).toBeVisible();
 });
+test('quản trị: tạo nhân viên bằng số điện thoại và mật khẩu 7 ký tự', async ({ page }) => {
+  await page.goto('/#employees');
+  await page.getByRole('button', { name: 'Thêm nhân viên' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Họ và tên').fill('Nhân viên điện thoại');
+  await dialog.getByLabel('Bộ phận').fill('Vận hành');
+  await dialog.getByLabel('Số điện thoại').fill('+1 202 555 0199');
+  const password = dialog.getByLabel('Mật khẩu ban đầu');
+  await expect(password).toHaveAttribute('minlength', '7');
+  await password.fill('abcdefg');
+  await dialog.getByRole('button', { name: 'Tạo tài khoản' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole('row', { name: /Nhân viên điện thoại.*\+12025550199/ })).toBeVisible();
+});
 test('nhân viên: xem tổng giờ và chọn điều chỉnh đúng ca trong cùng ngày', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Chế độ demo' }).click();

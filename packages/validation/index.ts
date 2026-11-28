@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { employeePasswordMin, normalizePhone, passwordMax } from '../shared/accounts';
 export const id = z.string().regex(/^[A-Za-z0-9_~-]{1,210}$/);
 export const date = z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(value => {
   const instant = new Date(value + 'T00:00:00Z');
@@ -10,7 +11,10 @@ export const reason = z.string().trim().min(5).max(400);
 export const fingerprint = z.string().regex(/^[a-zA-Z0-9_-]{8,128}$/);
 export const deviceSecret = z.string().regex(/^[a-f0-9]{64}$/);
 export const action = z.enum(['in', 'out']);
-export const employeeForm = z.object({ name: text(), email: z.email().max(160).transform(s => s.trim().toLowerCase()), team: text(), password: z.string().min(12).max(128) }).strict();
+const phone = z.string().max(40).transform(normalizePhone).pipe(z.string());
+export const employeeForm = z.object({
+  name: text(), phone, team: text(), password: z.string().min(employeePasswordMin).max(passwordMax),
+}).strict();
 export const employeeUpdate = z.object({ name: text(), team: text(), enabled: z.boolean() }).strict();
 export const enrollOptions = z.object({ label: text(60), reason, fingerprint }).strict();
 const encoded = z.string().regex(/^[A-Za-z0-9_-]+$/).max(24576);

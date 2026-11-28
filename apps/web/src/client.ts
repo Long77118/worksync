@@ -5,7 +5,7 @@ export interface Client {
   demo: boolean;
   configured: boolean;
   watch(callback: (signedIn: boolean) => void): () => void;
-  signIn(email: string, password: string): Promise<void>;
+  signIn(identifier: string, password: string): Promise<void>;
   signOut(): Promise<void>;
   reset(email: string): Promise<void>;
   password(current: string, next: string): Promise<void>;
@@ -25,8 +25,9 @@ export const errorText = (error: unknown) => {
   if (error.name === 'InvalidStateError') return 'Passkey không khả dụng. Hãy dùng thiết bị đã đăng ký.';
   if (error.message.includes('auth/too-many-requests')) return 'Bạn đã thử quá nhiều lần. Vui lòng thử lại sau.';
   if (error.message.includes('auth/user-disabled')) return 'Tài khoản đã bị vô hiệu hóa.';
+  if (error.message.includes('auth/weak-password') || error.message.includes('auth/password-does-not-meet-requirements')) return 'Mật khẩu không đáp ứng chính sách Firebase.';
   if (error.message.includes('auth/network-request-failed') || !navigator.onLine) return 'Mất kết nối Internet. Vui lòng thử lại khi có mạng.';
-  if (error.message.includes('auth/')) return 'Email hoặc mật khẩu chưa đúng, hoặc tài khoản cần được quản trị viên kiểm tra.';
+  if (error.message.includes('auth/')) return 'Thông tin đăng nhập chưa đúng, hoặc tài khoản cần được quản trị viên kiểm tra.';
   return 'Có lỗi khi xử lý thao tác này. Vui lòng thử lại.';
 };
 let loaded: Promise<Client> | undefined;

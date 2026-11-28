@@ -54,7 +54,7 @@ export async function session(db: Reader, user: User, binding: Proof | null, sou
   const access = user.role === 'admin' || Boolean(known?.state === 'active' && known.id === user.activeDeviceId && !issue);
   const network = matchNetwork(source, networks);
   return {
-    user: { id: user.id, email: user.email, name: user.name, team: user.team, role: user.role, enabled: true, createdAt: user.createdAt },
+    user: { id: user.id, email: user.email, phone: user.phone, name: user.name, team: user.team, role: user.role, enabled: true, createdAt: user.createdAt },
     now, device: known ? deviceView(known) : null, deviceAccess: access,
     networkAllowed: Boolean(network), networkName: network?.name ?? null,
     workplaceName: work?.workplaceName ?? defaultSettings.workplaceName,
@@ -70,7 +70,7 @@ function usable(challenge: Challenge | null, uid: string, kind?: Challenge['kind
 }
 export async function registrationOptions(env: Env, db: Database, actor: Actor, input: z.infer<typeof enrollOptions>) {
   const options = await generateRegistrationOptions({
-    rpName: 'WorkSync', rpID: env.RP_ID, userName: actor.user.email, userDisplayName: actor.user.name,
+    rpName: 'WorkSync', rpID: env.RP_ID, userName: actor.user.phone ?? actor.user.email ?? actor.user.id, userDisplayName: actor.user.name,
     userID: new TextEncoder().encode(actor.user.id), timeout: 110_000, attestationType: 'none',
     authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' },
     supportedAlgorithmIDs: [-7, -257],

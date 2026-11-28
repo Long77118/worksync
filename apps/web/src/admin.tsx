@@ -3,6 +3,7 @@ import { CalendarDays, Download, ListFilter, Pencil, Plus, Search, ShieldCheck, 
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, Network, Session, Shift, User,
 } from '../../../packages/types';
+import { employeePasswordMin, normalizePhone, passwordMax } from '../../../packages/shared/accounts';
 import { assignmentSlots, dayOffset, duration, workDate } from '../../../packages/shared/attendance';
 import type { Client } from './client';
 import { errorText, UIError } from './client';
@@ -38,22 +39,30 @@ function EmployeeList({ client, data, open }: Props) {
     fields: [
       textField('name', 'Họ và tên', u?.name), textField('team', 'Bộ phận', u?.team),
       ...(u ? [{ name: 'enabled', label: 'Tài khoản đang hoạt động', type: 'checkbox', value: u.enabled }]
-        : [{ name: 'email', label: 'Email công việc', type: 'email', maxLength: 160 },
-          { name: 'password', label: 'Mật khẩu ban đầu', type: 'password', minLength: 12, maxLength: 128 }]),
+        : [{ name: 'phone', label: 'Số điện thoại', type: 'tel', placeholder: '0912345678 hoặc +84912345678', maxLength: 40 },
+          { name: 'password', label: 'Mật khẩu ban đầu', type: 'password', minLength: employeePasswordMin, maxLength: passwordMax,
+            placeholder: 'Tối thiểu ' + employeePasswordMin + ' ký tự' }]),
     ],
     run: async form => {
       const base = { name: asText(form, 'name'), team: asText(form, 'team') };
       if (u) await client.call('/admin/employees/' + u.id, 'PUT', { ...base, enabled: form.has('enabled') });
-      else await client.call('/admin/employees', 'POST', { ...base, email: asText(form, 'email'), password: asText(form, 'password') });
+      else {
+        const phone = normalizePhone(asText(form, 'phone'));
+        if (!phone) throw new UIError('Hãy nhập số điện thoại hợp lệ, ví dụ 0912345678 hoặc +84912345678.');
+        await client.call('/admin/employees', 'POST', { ...base, phone, password: asText(form, 'password') });
+      }
     },
   });
-  const filtered = data.staff.filter(u => [u.name, u.email, u.team].join(' ').toLocaleLowerCase('vi').includes(query.trim().toLocaleLowerCase('vi')));
+  const search = query.trim().toLocaleLowerCase('vi');
+  const phoneSearch = normalizePhone(search);
+  const filtered = data.staff.filter(u => (phoneSearch !== null && u.phone === phoneSearch)
+    || [u.name, u.phone, u.email, u.team].join(' ').toLocaleLowerCase('vi').includes(search));
   return <>
     <PageTitle title="Nhân viên" subtitle="Quản lý tài khoản và quyền truy cập của nhân viên."><button className="button primary" onClick={() => change()}><Plus size={17} /> Thêm nhân viên</button></PageTitle>
     <EditSection title="Danh sách nhân viên" subtitle={data.staff.length + ' tài khoản'}
       action={<label className="search"><Search size={17} /><input aria-label="Tìm nhân viên" placeholder="Tìm nhân viên" value={query} onChange={e => setQuery(e.target.value)} /></label>}>
-      <Table headers={['Họ và tên', 'Email', 'Trạng thái', 'Ngày tạo', 'Thao tác']} rows={filtered.map((u, i) => ({
-        key: u.id, cells: [<Person user={u} fallback={u.name} index={i} />, u.email, <Badge tone={u.enabled ? 'green' : 'gray'}>{u.enabled ? 'Hoạt động' : 'Vô hiệu hóa'}</Badge>,
+      <Table headers={['Họ và tên', 'Tài khoản', 'Trạng thái', 'Ngày tạo', 'Thao tác']} rows={filtered.map((u, i) => ({
+        key: u.id, cells: [<Person user={u} fallback={u.name} index={i} />, u.phone ?? u.email ?? '—', <Badge tone={u.enabled ? 'green' : 'gray'}>{u.enabled ? 'Hoạt động' : 'Vô hiệu hóa'}</Badge>,
           dd(u.createdAt), editButton('Sửa ' + u.name, () => change(u))],
       }))} empty="Không tìm thấy nhân viên." />
     </EditSection>
