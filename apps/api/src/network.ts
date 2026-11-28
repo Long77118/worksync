@@ -26,11 +26,11 @@ export function sourceIp(request: Request, env: Env): string | null {
   if (!address || address.toString() === '2a06:98c0:3600::103') return null;
   return address.toString();
 }
-export function normalizeCidr(input: string) {
+export function normalizeCidr(input: string, defaultIpv6Prefix: 64 | 128 = 128) {
   const [host, prefix, extra] = input.split('/');
   const address = parseAddress(host);
   const bits = address?.kind() === 'ipv6' ? 128 : 32;
-  const count = prefix === undefined ? bits : Number(prefix);
+  const count = prefix === undefined ? (bits === 128 ? defaultIpv6Prefix : bits) : Number(prefix);
   if (extra !== undefined || !address || (prefix !== undefined && !/^\d{1,3}$/.test(prefix))
     || count < 1 || count > bits) throw new AppError(400, 'CIDR', 'Nhập địa chỉ IPv4, IPv6 hoặc CIDR hợp lệ.');
   const bytes = address.toByteArray().map((byte, i) => {

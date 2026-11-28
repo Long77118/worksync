@@ -72,6 +72,13 @@ describe('Quy tắc ca làm', () => {
   });
 });
 describe('Chính sách mạng', () => {
+  it('dùng /32 cho IP hiện tại IPv4 và /64 cho IPv6, giữ prefix nhập tay', () => {
+    expect(normalizeCidr('203.0.113.24', 64)).toBe('203.0.113.24/32');
+    expect(normalizeCidr('::ffff:203.0.113.24', 64)).toBe('203.0.113.24/32');
+    expect(normalizeCidr('2001:db8:51:2:abcd::22', 64)).toBe('2001:db8:51:2::/64');
+    expect(normalizeCidr('2001:db8:51:2:abcd::22')).toBe('2001:db8:51:2:abcd::22/128');
+    expect(normalizeCidr('2001:db8:51:2:abcd::22/56', 64)).toBe('2001:db8:51::/56');
+  });
   it('chuẩn hóa và so khớp IPv4, IPv6, CIDR và mạng tắt', () => {
     const base = { id: 'n', name: 'Văn phòng', enabled: true, updatedAt: '' };
     const v4 = { ...base, cidr: normalizeCidr('203.0.113.24/24') };

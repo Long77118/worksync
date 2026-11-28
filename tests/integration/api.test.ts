@@ -151,6 +151,22 @@ describe('Xác thực và phân quyền API', () => {
     expect(await db.query('attendance')).toHaveLength(0);
   });
 });
+describe('Đăng ký IP hiện tại', () => {
+  it.each([
+    ['203.0.113.15', '203.0.113.15/32'],
+    ['2001:db8:51:2:abcd::22', '2001:db8:51:2::/64'],
+  ])('chuẩn hóa %s thành %s', async (ip, cidr) => {
+    env.DEV_SOURCE_IP = ip;
+    const response = await api('/admin/networks', { as: 'adm', data: { name: 'Mạng hiện tại', enabled: true, cidr: '' } });
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ network: { cidr }, currentNetwork: { cidr } });
+  });
+  it('giữ /128 khi quản trị viên tự nhập một địa chỉ IPv6', async () => {
+    const response = await api('/admin/networks', { as: 'adm', data: { name: 'IP cố định', enabled: true, cidr: '2001:db8:51:2::22' } });
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ network: { cidr: '2001:db8:51:2::22/128' } });
+  });
+});
 describe('Chấm công nhiều ca', () => {
   const morning: Shift = { id: 'morning', name: 'Ca sáng', start: '08:00', end: '12:00', graceMinutes: 5 };
   const afternoon: Shift = { id: 'afternoon', name: 'Ca chiều', start: '14:00', end: '18:00', graceMinutes: 5 };

@@ -167,7 +167,9 @@ export async function revokeDevice(db: Database, actor: Actor, id: string, reaso
 }
 
 export async function saveNetwork(db: Database, actor: Actor, input: z.infer<typeof networkForm>, id: string, source: string | null) {
-  const cidr = normalizeCidr(input.cidr || must(source, 'Không nhận được IP từ Cloudflare.'));
+  const cidr = input.cidr
+    ? normalizeCidr(input.cidr)
+    : normalizeCidr(must(source, 'Không nhận được IP từ Cloudflare.'), 64);
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
     const networks = await networkPolicy(tx);
