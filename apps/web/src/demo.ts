@@ -1,12 +1,12 @@
 import {
-  adjustmentBaseVersion, adjustmentIsCurrent, assignmentFor, assignmentKey, calculate, chooseAction, dayOffset, instant, matchesAttendanceTimes, missedCheckouts, overlapsAssignment,
+  adjustmentBaseVersion, adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, calculate, chooseAction, dayOffset, instant, matchesAttendanceTimes, missedCheckouts, overlapsAssignment,
   recordsWithMissingOut, requestedTimesFit, workedOverlap, workDate, workDates,
 } from '../../../packages/shared/attendance';
 import { canonicalCidr, matchNetwork } from '../../../packages/shared/network';
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, Network, Role, Session, Settings, Shift, User,
 } from '../../../packages/types';
-import { adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, networkForm } from '../../../packages/validation';
+import { adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, networkForm, rescheduleForm } from '../../../packages/validation';
 import type { Call, Client } from './client';
 import { UIError } from './client';
 import { demoNotifications } from './notification-demo';
@@ -300,6 +300,29 @@ export function demoClient(): Client {
       if (row.start === row.end) throw new UIError('Giờ vào và ra ca phải khác nhau.');
       data.shifts = [...data.shifts.filter(x => x.id !== row.id), row];
     } else if (collection === 'assignments') {
+      if (method === 'POST' && operation === 'reschedule') {
+        const parsed = rescheduleForm.safeParse(input);
+        if (!parsed.success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
+        const source = data.assignments.find(row => row.id === id);
+        if (!source) throw new UIError('Không tìm thấy ca đã phân.');
+        if (!adjustmentIsCurrent(parsed.data.expected, source, null)) throw new UIError('Ca đã thay đổi. Hãy tải lại rồi thao tác lại.');
+        const { date } = parsed.data;
+        if (date === source.date) throw new UIError('Hãy chọn ngày khác với ngày đang phân ca.');
+        const staff = data.staff.find(row => row.id === source.userId);
+        if (staff?.role !== 'employee' || !staff.enabled) throw new UIError('Chỉ đổi ngày ca cho nhân viên đang hoạt động.');
+        const pending = data.attendanceRequests.filter(row => row.status === 'pending');
+        if (data.attendance.some(row => row.id === id)) throw new UIError('Ca đã có bản ghi chấm công.');
+        if (pending.some(row => row.id === id)) throw new UIError('Hãy xử lý yêu cầu điều chỉnh đang chờ trước khi đổi ngày.');
+        const occupied = new Set([...data.assignments, ...data.attendance, ...pending].map(row => row.id));
+        const moved = assignmentOnDate(source, date, occupied);
+        if (!moved) throw new UIError('Ngày mới đã hết chỗ cho ca này.');
+        if (data.assignments.some(row => row.id !== id && overlapsAssignment(moved, row))) {
+          throw new UIError('Khung giờ bị trùng với ca khác ở ngày mới.');
+        }
+        data.assignments = [...data.assignments.filter(row => row.id !== id), moved];
+        addAudit('shift.rescheduled', moved.id, source.name + ' · ' + source.date + ' → ' + moved.date);
+        return moved as T;
+      }
       if (method === 'DELETE') {
         if (!data.assignments.some(x => x.id === id)) throw new UIError('Không tìm thấy ca làm việc.');
         if (data.attendance.some(x => x.id === id)) throw new UIError('Ca đã có bản ghi chấm công.');

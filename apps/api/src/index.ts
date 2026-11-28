@@ -10,7 +10,8 @@ import { approved, proof, punch, punchOptions, register, registrationOptions, se
 import { currentActor, audit, datedWork, workState } from './records';
 import { matchNetwork, networkPolicy, sourceIp } from './network';
 import {
-  addEmployee, assignShift, directAdjust, removeAssignment, removeAttendance, removeEmployee, removeNetwork, removeShift, resetEmployeePassword, reviewAdjustment, reviewDevice, revokeDevice,
+  addEmployee, assignShift, directAdjust, removeAssignment, removeAttendance, removeEmployee, removeNetwork, removeShift,
+  rescheduleAssignment, resetEmployeePassword, reviewAdjustment, reviewDevice, revokeDevice,
   saveNetwork, saveSettings, saveShift, securityHistory, snapshot, updateEmployee,
 } from './admin';
 import { cleanup } from './maintenance';
@@ -20,7 +21,7 @@ import type { Assignment, Attendance, AttendanceRequest } from '../../../package
 import { adjustmentBaseVersion, requestedTimesFit } from '../../../packages/shared/attendance';
 import {
   action, adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, dateRange, decisionForm, employeeForm, employeePasswordReset, employeeUpdate, enrollFinish,
-  enrollOptions, id, networkForm, punchFinish, reason, settingsForm, shiftForm,
+  enrollOptions, id, networkForm, punchFinish, reason, rescheduleForm, settingsForm, shiftForm,
 } from '../../../packages/validation';
 import { z } from 'zod';
 
@@ -177,6 +178,7 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
   app.put('/v1/admin/shifts/:id', async c => c.json(await saveShift(c.var.db, c.var.actor, await body(c, shiftForm), param(c))));
   app.delete('/v1/admin/shifts/:id', async c => c.json(await removeShift(c.var.db, c.var.actor, param(c))));
   app.post('/v1/admin/assignments', async c => c.json(await assignShift(c.var.db, c.var.actor, await body(c, assignmentForm)), 201));
+  app.post('/v1/admin/assignments/:id/reschedule', async c => c.json(await rescheduleAssignment(c.var.db, c.var.actor, param(c), await body(c, rescheduleForm))));
   app.delete('/v1/admin/assignments/:id', async c => c.json(await removeAssignment(c.var.db, c.var.actor, param(c))));
   app.put('/v1/admin/attendance/:id', async c => c.json(await directAdjust(c.var.db, c.var.actor, param(c), await body(c, adminAdjustmentForm))));
   app.delete('/v1/admin/attendance/:id', async c => c.json(await removeAttendance(c.var.db, c.var.actor, param(c), await body(c, attendanceDeleteForm))));

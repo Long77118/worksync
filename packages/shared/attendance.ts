@@ -29,6 +29,18 @@ export function assignmentFor(shift: Shift, userId: string, date: string, slot =
     startsAt: instant(date, shift.start), endsAt: instant(endDate, shift.end), graceMinutes: shift.graceMinutes,
   };
 }
+export function assignmentOnDate(source: Assignment, date: string, occupied: ReadonlySet<string>): Assignment | null {
+  const preferred = assignmentSlots.find(slot => slot === source.slot) ?? 1;
+  const slots = [preferred, ...assignmentSlots];
+  const slot = slots.find(number => !occupied.has(assignmentKey(source.userId, date, number)));
+  if (slot === undefined) return null;
+  const deltaMs = Date.parse(date) - Date.parse(source.date);
+  return {
+    ...source, id: assignmentKey(source.userId, date, slot), date, slot,
+    startsAt: new Date(Date.parse(source.startsAt) + deltaMs).toISOString(),
+    endsAt: new Date(Date.parse(source.endsAt) + deltaMs).toISOString(),
+  };
+}
 export function overlapsAssignment(assignment: Assignment, other: Assignment) {
   return assignment.userId === other.userId && assignment.id !== other.id
     && assignment.startsAt < other.endsAt && other.startsAt < assignment.endsAt;

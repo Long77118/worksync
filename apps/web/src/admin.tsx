@@ -4,7 +4,7 @@ import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, Network, Session, Shift, User,
 } from '../../../packages/types';
 import { employeePasswordMin, normalizePhone, passwordMax } from '../../../packages/shared/accounts';
-import { assignmentSlots, dayOffset, duration, workDate } from '../../../packages/shared/attendance';
+import { adjustmentBaseVersion, assignmentSlots, dayOffset, duration, workDate } from '../../../packages/shared/attendance';
 import { canonicalCidr, matchNetwork } from '../../../packages/shared/network';
 import type { Client } from './client';
 import { errorText, UIError } from './client';
@@ -331,6 +331,22 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
       },
     });
   };
+  const reschedule = (shift: Assignment) => open({
+    title: 'Đổi ngày ca làm',
+    submit: 'Chuyển ca',
+    note: personName(data.staff, shift.userId) + ' · ' + dd(shift.date) + ' · ' + shiftLabel(shift)
+      + ' (' + hm(shift.startsAt) + '–' + hm(shift.endsAt) + ')',
+    fields: [{ name: 'date', label: 'Ngày mới', type: 'date' }],
+    success: 'Đã chuyển ca sang ngày mới.',
+    run: async form => {
+      const date = asText(form, 'date');
+      const moved = await client.call<Assignment>('/admin/assignments/' + shift.id + '/reschedule', 'POST', {
+        date, expected: adjustmentBaseVersion(shift, null),
+      });
+      setStatus('');
+      filterDay(moved.date);
+    },
+  });
   function filterDay(value: string) {
     setDay(value);
     setMonth('');
@@ -382,6 +398,7 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
             <button className="button button-sm" disabled={loading} onClick={() => adjust(shift, row)}><Pencil size={14} />
               {worksheet ? 'Điều chỉnh' : row ? 'Sửa giờ' : 'Ghi giờ'}</button>
             {row && <button className="button button-sm" disabled={loading} onClick={() => remove(shift, row)}><Trash2 size={14} /> Xóa bản ghi</button>}
+            {!worksheet && !row && <button className="button button-sm" disabled={loading} onClick={() => reschedule(shift)}><CalendarDays size={14} /> Đổi ngày</button>}
           </div>],
       }))} empty="Không có ca phù hợp với bộ lọc." />
     {pages > 1 && <div className="admin-pagination" aria-label="Phân trang bảng công">

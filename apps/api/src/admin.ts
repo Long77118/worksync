@@ -3,8 +3,8 @@ import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, Settings, Shift, User,
 } from '../../../packages/types';
 import { employeeAuthEmail } from '../../../packages/shared/accounts';
-import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentSlots, calculate, dayOffset, instant, matchesAttendanceTimes, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
-import type { adminAdjustmentForm, assignmentForm, attendanceDeleteForm, decisionForm, employeeForm, employeeUpdate, networkForm, shiftForm } from '../../../packages/validation';
+import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentSlots, calculate, dayOffset, instant, matchesAttendanceTimes, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
+import type { adminAdjustmentForm, assignmentForm, attendanceDeleteForm, decisionForm, employeeForm, employeeUpdate, networkForm, rescheduleForm, shiftForm } from '../../../packages/validation';
 import { audit, currentActor, datedWork, defaultSettings, requireSeparateWorkedTime, settingsPath } from './records';
 import { changeAccount, createAccount, lookupAccount, resetAccountPassword, type Actor } from './identity';
 import { deviceRequestPath, deviceView, retire } from './device';
@@ -301,15 +301,15 @@ export function removeShift(db: Database, actor: Actor, id: string) {
     return { ok: true };
   });
 }
+const nearbyAssignments = (userId: string, date: string) => [-1, 0, 1].flatMap(offset =>
+  assignmentSlots.map(slot => assignmentPath(assignmentKey(userId, dayOffset(date, offset), slot))));
 export function assignShift(db: Database, actor: Actor, input: z.infer<typeof assignmentForm>) {
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
     const key = assignmentKey(input.userId, input.date, input.slot);
-    const nearby = [-1, 0, 1].flatMap(offset => assignmentSlots.map(slot =>
-      assignmentPath(assignmentKey(input.userId, dayOffset(input.date, offset), slot))));
     const [user, shift, schedule, row, request] = await Promise.all([
       tx.get<User>(userPath(input.userId)), tx.get<Shift>(shiftPath(input.shiftId)),
-      tx.getMany<Assignment>(nearby), tx.get<Attendance>('attendance/' + key),
+      tx.getMany<Assignment>(nearbyAssignments(input.userId, input.date)), tx.get<Attendance>('attendance/' + key),
       tx.get<AttendanceRequest>(requestPath(key)),
     ]);
     if (user?.role !== 'employee' || !user.enabled) throw conflict('Chỉ phân ca cho nhân viên đang hoạt động.');
@@ -322,6 +322,37 @@ export function assignShift(db: Database, actor: Actor, input: z.infer<typeof as
     tx.set(assignmentPath(key), assignment, !existing);
     audit(tx, actor.user.id, existing ? 'shift.reassigned' : 'shift.assigned', assignment.id, assignment.name);
     return assignment;
+  });
+}
+export function rescheduleAssignment(db: Database, actor: Actor, key: string, input: z.infer<typeof rescheduleForm>) {
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const source = must(await tx.get<Assignment>(assignmentPath(key)), 'Không tìm thấy ca đã phân.');
+    if (!adjustmentIsCurrent(input.expected, source, null)) throw conflict('Ca đã thay đổi. Hãy tải lại rồi thao tác lại.');
+    if (input.date === source.date) throw conflict('Hãy chọn ngày khác với ngày đang phân ca.');
+    const destinationKeys = assignmentSlots.map(slot => assignmentKey(source.userId, input.date, slot));
+    const [user, schedule, times, requests] = await Promise.all([
+      tx.get<User>(userPath(source.userId)),
+      tx.getMany<Assignment>(nearbyAssignments(source.userId, input.date)),
+      tx.getMany<Attendance>([key, ...destinationKeys].map(id => 'attendance/' + id)),
+      tx.getMany<AttendanceRequest>([key, ...destinationKeys].map(requestPath)),
+    ]);
+    if (user?.role !== 'employee' || !user.enabled) throw conflict('Chỉ đổi ngày ca cho nhân viên đang hoạt động.');
+    if (times[0]) throw conflict('Ca đã có bản ghi chấm công.');
+    if (requests[0]?.status === 'pending') throw conflict('Hãy xử lý yêu cầu điều chỉnh đang chờ trước khi đổi ngày.');
+    const occupied = new Set(schedule.flatMap(row => row ? [row.id] : []));
+    destinationKeys.forEach((id, index) => {
+      if (times[index + 1] || requests[index + 1]?.status === 'pending') occupied.add(id);
+    });
+    const moved = assignmentOnDate(source, input.date, occupied);
+    if (!moved) throw conflict('Ngày mới đã hết chỗ cho ca này.');
+    if (schedule.some(row => row && row.id !== source.id && overlapsAssignment(moved, row))) {
+      throw conflict('Khung giờ bị trùng với ca khác ở ngày mới.');
+    }
+    tx.set(assignmentPath(moved.id), moved, true);
+    tx.delete(assignmentPath(key));
+    audit(tx, actor.user.id, 'shift.rescheduled', moved.id, source.name + ' · ' + source.date + ' → ' + moved.date);
+    return moved;
   });
 }
 export function removeAssignment(db: Database, actor: Actor, key: string) {

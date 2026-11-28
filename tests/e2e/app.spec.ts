@@ -246,6 +246,26 @@ test('quản trị: sửa và xóa giờ trong màn hình Chấm công', async (
   await expect(shift.getByRole('button', { name: 'Ghi giờ' })).toBeVisible();
   await expect(shift.getByRole('button', { name: 'Xóa bản ghi' })).toHaveCount(0);
 });
+test('quản trị: đổi ngày ca ngay trong Chấm công', async ({ page }) => {
+  await page.goto('/#attendance');
+  const day = page.getByLabel('Ngày', { exact: true });
+  const row = page.getByRole('row').filter({ hasText: 'Nguyễn Hà Linh' }).filter({ hasText: 'Ca chiều' });
+  await expect(day).toHaveValue('2026-11-27');
+  await row.getByRole('button', { name: 'Đổi ngày' }).click();
+  const dialog = page.getByRole('dialog');
+  const date = dialog.getByLabel('Ngày mới');
+  const submit = dialog.getByRole('button', { name: 'Chuyển ca' });
+  await date.fill('2026-11-26');
+  await submit.click();
+  await expect(dialog.getByRole('alert')).toHaveText('Khung giờ bị trùng với ca khác ở ngày mới.');
+  await date.fill('2026-11-28');
+  await submit.click();
+  await expect(dialog).toBeHidden();
+  await expect(day).toHaveValue('2026-11-28');
+  await expect(row.getByText('28/11/2026', { exact: true })).toBeVisible();
+  await day.fill('2026-11-27');
+  await expect(row).toHaveCount(0);
+});
 test('bản demo tải font và khóa lượt chấm công khi offline', async ({ page, context }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Tổng quan' })).toBeVisible();

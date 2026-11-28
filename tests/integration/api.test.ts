@@ -5,7 +5,7 @@ import { AppError } from '../../apps/api/src/http';
 import { digest, hmac, verifyFirebase } from '../../apps/api/src/crypto';
 import type { Device, Credential, Env } from '../../apps/api/src/models';
 import type { Database, Query, Transaction } from '../../apps/api/src/store';
-import { assignmentFor, assignmentKey, calculate, dayOffset, instant } from '../../packages/shared/attendance';
+import { adjustmentBaseVersion, assignmentFor, assignmentKey, calculate, dayOffset, instant } from '../../packages/shared/attendance';
 import { employeeAuthEmail } from '../../packages/shared/accounts';
 import { builtInTemplates, defaultNotificationConfig, type NotificationLog } from '../../packages/shared/notifications';
 import { runNotifications } from '../../apps/api/src/notifications';
@@ -479,6 +479,48 @@ describe('Thông báo nhắc chấm công', () => {
     expect(first).toMatchObject({ date: day, template: { group: 'completed' } });
     expect(await (await api(completed)).json()).toEqual(first);
     expect(await db.query('notificationLogs')).toHaveLength(0);
+  });
+});
+describe('Đổi ngày ca đã phân', () => {
+  const tomorrow = dayOffset(day, 1);
+  const move = (path: string, date: string, expected: string, as: 'adm' | 'emp' = 'adm') =>
+    api('/admin/assignments/' + path + '/reschedule', { as, data: { date, expected } });
+
+  it('dịch ca qua đêm theo ngày Việt Nam và dùng thứ tự còn trống', async () => {
+    const night = { id: 'night', name: 'Ca đêm đã phân', start: '22:00', end: '06:00', graceMinutes: 7 };
+    const source = assignmentFor(night, employee.id, day, 2);
+    const occupied = assignmentFor({ ...night, id: 'day', start: '10:00', end: '12:00' }, employee.id, tomorrow, 2);
+    db.data.set('shiftAssignments/' + source.id, source);
+    db.data.set('shiftAssignments/' + occupied.id, occupied);
+    const expected = adjustmentBaseVersion(source, null);
+    expect((await move(source.id, tomorrow, expected, 'emp')).status).toBe(403);
+    const result = await move(source.id, tomorrow, expected);
+    expect(result.status).toBe(200);
+    const id = assignmentKey(employee.id, tomorrow);
+    expect(await result.json()).toMatchObject({ id, date: tomorrow, slot: 1, name: source.name, graceMinutes: 7,
+      startsAt: instant(tomorrow, '22:00'), endsAt: instant(dayOffset(tomorrow, 1), '06:00') });
+    expect(await db.get('shiftAssignments/' + source.id)).toBeNull();
+    expect(await db.get('shiftAssignments/' + occupied.id)).toEqual(occupied);
+    expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'shift.rescheduled' }] }))
+      .toMatchObject([{ actor: admin.id, target: id }]);
+  });
+
+  it('giữ ca cũ khi trùng ca qua nửa đêm, có giờ chấm hoặc có yêu cầu chờ', async () => {
+    const night = { id: 'night', name: 'Ca đêm', start: '22:00', end: '09:00', graceMinutes: 0 };
+    const overlapping = assignmentFor(night, employee.id, day, 2);
+    db.data.set('shiftAssignments/' + overlapping.id, overlapping);
+    const expected = adjustmentBaseVersion(assignment, null);
+    expect((await move(assignment.id, tomorrow, 'outdated')).status).toBe(409);
+    expect((await move(assignment.id, tomorrow, expected)).status).toBe(409);
+    db.data.delete('shiftAssignments/' + overlapping.id);
+    db.data.set('attendance/' + assignment.id, calculate(assignment, now, null));
+    expect((await move(assignment.id, tomorrow, expected)).status).toBe(409);
+    db.data.delete('attendance/' + assignment.id);
+    const request = { assignmentId: assignment.id, checkIn: now, checkOut: null, reason: 'Chờ đối chiếu giờ vào.' };
+    expect((await api('/employee/adjustments', { data: request })).status).toBe(201);
+    expect((await move(assignment.id, tomorrow, expected)).status).toBe(409);
+    expect(await db.get('shiftAssignments/' + assignment.id)).toEqual(assignment);
+    expect(await db.get('shiftAssignments/' + assignmentKey(employee.id, tomorrow))).toBeNull();
   });
 });
 describe('Chấm công nhiều ca', () => {
