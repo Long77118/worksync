@@ -11,7 +11,7 @@ import { builtInTemplates, defaultNotificationConfig, type NotificationLog } fro
 import { runNotifications } from '../../apps/api/src/notifications';
 import { runRotations } from '../../apps/api/src/rotations';
 import { notificationSubscriptionPath, type StoredSubscription } from '../../apps/api/src/notification-push';
-import type { Action, Attendance, AttendanceRequest, RotationConfig, RotationPreview, Shift, ShiftRotation, User } from '../../packages/types';
+import type { Action, Attendance, AttendanceRequest, LeaveRequest, RotationConfig, RotationPreview, Shift, ShiftRotation, User } from '../../packages/types';
 
 vi.mock('../../apps/api/src/identity', async importOriginal => {
   const identity = await importOriginal<typeof import('../../apps/api/src/identity')>();
@@ -545,6 +545,50 @@ describe('Lịch lặp A/B', () => {
     expect(await db.get(at(nextWorkday, 1))).toMatchObject({ shiftId: 'a1' });
     expect(await db.get('shiftAssignments/' + id)).toBeNull();
     expect((await apply(config, rotation.revision)).status).toBe(409);
+  });
+
+  it('duyệt đơn nghỉ và dịch lượt A/B trong cùng lần ghi, kể cả khi chạy lịch lại', async () => {
+    expect((await apply()).status).toBe(200);
+    expect(await db.get(at(start, 1))).toMatchObject({ shiftId: 'a1' });
+    expect(await db.get(at(nextWorkday, 1))).toMatchObject({ shiftId: 'b1' });
+    const draft = { date: start, reason: 'Xin nghỉ để giải quyết việc riêng.' };
+    expect((await api('/employee/leave', { data: draft, proof: '3'.repeat(64) })).status).toBe(403);
+    const submitted = await api('/employee/leave', { data: draft });
+    expect(submitted.status).toBe(201);
+    const leave = await submitted.json() as LeaveRequest;
+    expect(leave).toMatchObject({ userId: employee.id, status: 'pending' });
+    expect((await api('/employee/leave', { data: draft })).status).toBe(409);
+    expect(await db.get(at(start, 2))).toMatchObject({ shiftId: 'a2' });
+    const decision = { approve: true, reason: 'Đã xác nhận lịch nghỉ.', expectedCreatedAt: leave.createdAt };
+    const review = '/admin/leave-requests/' + leave.id;
+    expect((await api(review, { data: decision })).status).toBe(403);
+    expect((await api(review, { as: 'adm', data: { ...decision, expectedCreatedAt: instant(day, '08:00') } })).status).toBe(409);
+    expect((await api(review, { as: 'adm', data: decision })).status).toBe(200);
+    expect(await (await api('/employee/leave')).json()).toMatchObject([{ id: leave.id, status: 'approved', decisionReason: decision.reason }]);
+    expect(await db.get('notificationDaysOff/' + leave.id)).toMatchObject({ date: start, userId: employee.id, status: 'approved' });
+    expect(await db.get(at(start, 1))).toBeNull();
+    expect(await db.get(at(start, 2))).toBeNull();
+    expect(await db.get(at(nextWorkday, 1))).toMatchObject({ shiftId: 'a1' });
+    expect(await db.get(at(nextWorkday, 2))).toMatchObject({ shiftId: 'a2' });
+    await runRotations(db, instant(start, '02:00'));
+    expect(await db.get(at(start, 1))).toBeNull();
+    expect(await db.get(at(nextWorkday, 1))).toMatchObject({ shiftId: 'a1' });
+  });
+
+  it('giữ bản ghi đã chấm và cập nhật trạng thái từ chối mà không đổi ca', async () => {
+    const submitted = await api('/employee/leave', { data: { date: day, reason: 'Có việc cá nhân hôm nay.' } });
+    expect(submitted.status).toBe(201);
+    const leave = await submitted.json() as LeaveRequest;
+    const record = calculate(assignment, now, null);
+    db.data.set('attendance/' + assignment.id, record);
+    const review = '/admin/leave-requests/' + leave.id;
+    const data = { approve: true, reason: 'Đã xem lịch làm việc.', expectedCreatedAt: leave.createdAt };
+    expect((await api(review, { as: 'adm', data })).status).toBe(409);
+    expect(await db.get('leaveRequests/' + leave.id)).toMatchObject({ status: 'pending' });
+    expect((await api(review, { as: 'adm', data: { ...data, approve: false } })).status).toBe(200);
+    expect(await db.get('leaveRequests/' + leave.id)).toMatchObject({ status: 'rejected' });
+    expect(await db.get('notificationDaysOff/' + leave.id)).toBeNull();
+    expect(await db.get('attendance/' + assignment.id)).toEqual(record);
   });
 });
 describe('Đổi ngày ca đã phân', () => {

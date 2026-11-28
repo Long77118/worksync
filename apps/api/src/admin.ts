@@ -1,6 +1,6 @@
 import type { z } from 'zod';
 import type {
-  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, Settings, Shift, User,
+  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, LeaveRequest, Settings, Shift, User,
 } from '../../../packages/types';
 import { employeeAuthEmail } from '../../../packages/shared/accounts';
 import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentSlots, calculate, dayOffset, instant, matchesAttendanceTimes, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
@@ -14,6 +14,7 @@ import { AppError, conflict, iso, must } from './http';
 import type { Device, Env } from './models';
 import { eq, lt, type Database, type Transaction, type Query } from './store';
 import { markManualRotationChange } from './rotations';
+import { leaveCollection } from './leave';
 
 const userPath = (uid: string) => 'users/' + uid;
 const shiftPath = (id: string) => 'shifts/' + id;
@@ -28,7 +29,8 @@ const networkHistoryFor = (db: Database, action: string) =>
 
 export async function snapshot(db: Database, range: { from: string; to: string }, sourceIp: string | null): Promise<AdminSnapshot> {
   const [users, work, recentDevices, recentDeviceRequests, recentAttendanceRequests, audits, networks, shifts, settings,
-    activeDevices, pendingDevices, pendingDeviceRequests, pendingAttendanceRequests, networkEdits, networkDeletions] = await Promise.all([
+    activeDevices, pendingDevices, pendingDeviceRequests, pendingAttendanceRequests, networkEdits, networkDeletions,
+    pendingLeaveRequests, recentLeaveRequests] = await Promise.all([
     db.query<User>('users'), datedWork(db, range),
     db.query<Device>('devices', { order: { field: 'createdAt', descending: true }, limit: 350 }),
     db.query<DeviceRequest>('deviceRequests', { order: { field: 'createdAt', descending: true }, limit: 250 }),
@@ -40,6 +42,8 @@ export async function snapshot(db: Database, range: { from: string; to: string }
     db.query<DeviceRequest>('deviceRequests', { filters: [eq('status', 'pending')] }),
     db.query<AttendanceRequest>('attendanceRequests', { filters: [eq('status', 'pending')] }),
     networkHistoryFor(db, 'network.updated'), networkHistoryFor(db, 'network.deleted'),
+    db.query<LeaveRequest>(leaveCollection, { filters: [eq('status', 'pending')] }),
+    db.query<LeaveRequest>(leaveCollection, { order: { field: 'createdAt', descending: true }, limit: 100 }),
   ]);
   const unique = <T extends { id: string }>(...groups: T[][]) => [...new Map(groups.flat().map(row => [row.id, row])).values()];
   return {
@@ -47,6 +51,7 @@ export async function snapshot(db: Database, range: { from: string; to: string }
     devices: unique(pendingDevices, activeDevices, recentDevices).map(deviceView),
     deviceRequests: unique(pendingDeviceRequests, recentDeviceRequests),
     attendanceRequests: unique(pendingAttendanceRequests, recentAttendanceRequests),
+    leaveRequests: unique(pendingLeaveRequests, recentLeaveRequests),
     audits, networks, shifts, settings: settings ?? defaultSettings, sourceIp,
     networkHistory: [...networkEdits, ...networkDeletions].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100),
   };

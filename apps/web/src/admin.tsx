@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, Download, Pencil, Plus, Search, ShieldCheck, Trash2, Wifi, X } from 'lucide-react';
 import type {
-  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, Network, Session, Shift, User,
+  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, LeaveRequest, Network, Session, Shift, User,
 } from '../../../packages/types';
 import { employeePasswordMin, normalizePhone, passwordMax } from '../../../packages/shared/accounts';
 import { adjustmentBaseVersion, assignmentSlots, dayOffset, duration, workDate } from '../../../packages/shared/attendance';
@@ -420,25 +420,39 @@ function Approvals({ client, data, open }: Props) {
     .sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending') || b.createdAt.localeCompare(a.createdAt));
   const attendanceRequests = [...data.attendanceRequests].filter(row => scope === 'all' || row.status === 'pending')
     .sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending') || b.createdAt.localeCompare(a.createdAt));
-  const pending = [...data.deviceRequests, ...data.attendanceRequests].filter(row => row.status === 'pending').length;
-  const decision = (type: 'device' | 'attendance', row: DeviceRequest | AttendanceRequest, approve: boolean) => open({
-    title: (approve ? 'Duyệt ' : 'Từ chối ') + (type === 'device' ? 'thiết bị' : 'điều chỉnh'),
-    note: row.reason + (type === 'device' && approve ? ' Việc duyệt sẽ thu hồi thiết bị đang hoạt động của nhân viên.' : ''),
+  const leaveRequests = data.leaveRequests.filter(row => scope === 'all' || row.status === 'pending')
+    .sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending') || b.createdAt.localeCompare(a.createdAt));
+  const pending = [...data.deviceRequests, ...data.attendanceRequests, ...data.leaveRequests].filter(row => row.status === 'pending').length;
+  const decision = (type: 'device' | 'attendance' | 'leave', row: DeviceRequest | AttendanceRequest | LeaveRequest, approve: boolean) => open({
+    title: (approve ? 'Duyệt ' : 'Từ chối ') + { device: 'thiết bị', attendance: 'điều chỉnh', leave: 'đơn nghỉ' }[type],
+    note: type === 'leave' && 'date' in row
+      ? personName(data.staff, row.userId) + ' · ' + dd(row.date) + ' · ' + row.reason
+        + (approve ? ' WorkSync sẽ bỏ ngày này khi tính lượt A/B. Các ca phân tay được quản lý trong Ca làm việc.' : '')
+      : row.reason + (type === 'device' && approve ? ' Việc duyệt sẽ thu hồi thiết bị đang hoạt động của nhân viên.' : ''),
     fields: [reasonField], submit: approve ? 'Phê duyệt' : 'Từ chối', danger: !approve,
     success: approve ? 'Đã duyệt yêu cầu.' : 'Đã từ chối yêu cầu.',
-    run: async form => { await client.call('/admin/' + type + '-requests/' + row.id, 'POST', { approve, reason: asText(form, 'reason') }); },
+    run: async form => {
+      await client.call('/admin/' + type + '-requests/' + row.id, 'POST', {
+        approve, reason: asText(form, 'reason'), ...(type === 'leave' ? { expectedCreatedAt: row.createdAt } : {}),
+      });
+    },
   });
   const badge = (value: string) => <Badge tone={value === 'pending' ? 'amber' : value === 'approved' ? 'green' : 'rose'}>
     {value === 'pending' ? 'Chờ duyệt' : value === 'approved' ? 'Đã duyệt' : 'Đã từ chối'}</Badge>;
-  const controls = (type: 'device' | 'attendance', row: DeviceRequest | AttendanceRequest) => row.status !== 'pending' ? row.decisionReason || '—' :
+  const controls = (type: 'device' | 'attendance' | 'leave', row: DeviceRequest | AttendanceRequest | LeaveRequest) => row.status !== 'pending' ? row.decisionReason || '—' :
     <div className="inline-actions">{actionButton('Từ chối', () => decision(type, row, false))}{actionButton('Duyệt', () => decision(type, row, true))}</div>;
   return <>
-    <PageTitle title="Yêu cầu phê duyệt" subtitle="Xem xét thiết bị và điều chỉnh giờ làm.">
+    <PageTitle title="Yêu cầu phê duyệt" subtitle="Xem xét đơn nghỉ, thiết bị và điều chỉnh giờ làm.">
       <div className="segmented" aria-label="Bộ lọc yêu cầu">
         <button aria-pressed={scope === 'pending'} onClick={() => setScope('pending')}>Chờ xử lý ({pending})</button>
         <button aria-pressed={scope === 'all'} onClick={() => setScope('all')}>Tất cả</button>
       </div>
     </PageTitle>
+    <EditSection title="Đơn xin nghỉ"><Table mobileCards empty="Không có đơn xin nghỉ trong mục này."
+      headers={['Nhân viên', 'Ngày xin nghỉ', 'Lý do', 'Ngày gửi', 'Trạng thái', 'Quyết định']}
+      rows={leaveRequests.map(row => ({
+        key: row.id, cells: [personName(data.staff, row.userId), dd(row.date), row.reason, dd(row.createdAt), badge(row.status), controls('leave', row)],
+      }))} /></EditSection>
     <EditSection title="Yêu cầu thiết bị"><Table mobileCards empty="Không có yêu cầu thiết bị trong mục này."
       headers={['Nhân viên', 'Thiết bị', 'Lý do', 'Ngày gửi', 'Trạng thái', 'Quyết định']}
       rows={deviceRequests.map(row => {
@@ -474,7 +488,7 @@ function Audit({ client, data, session, notify }: Props) {
     <PageTitle title="Nhật ký bảo mật" subtitle="Kiểm tra các thay đổi liên quan đến tài khoản, mạng và bảng công." />
     <EditSection title={day ? 'Sự kiện ngày ' + dd(day) : 'Sự kiện gần đây'} action={<div className="inline-actions audit-filters"><input type="date" aria-label="Ngày nhật ký" value={day}
       onChange={e => { setHistory(undefined); setDay(e.target.value); }} /><select aria-label="Nhóm sự kiện" value={scope} onChange={e => setScope(e.target.value)}>
-      <option value="">Tất cả sự kiện</option><option value="device">Thiết bị</option><option value="attendance">Chấm công</option><option value="network">Mạng</option><option value="employee">Nhân viên</option><option value="security">Từ chối truy cập</option>
+      <option value="">Tất cả sự kiện</option><option value="device">Thiết bị</option><option value="attendance">Chấm công</option><option value="leave">Xin nghỉ</option><option value="network">Mạng</option><option value="employee">Nhân viên</option><option value="security">Từ chối truy cập</option>
       <option value="notification">Thông báo</option><option value="shift">Ca làm việc</option>
     </select></div>}><Table mobileCards headers={['Thời gian', 'Người thao tác', 'Sự kiện', 'Chi tiết']}
       rows={rows.map(row => ({ key: row.id, cells: [dd(row.at) + ' ' + hm(row.at), row.actor === session.user.id ? session.user.name : personName(data.staff, row.actor),

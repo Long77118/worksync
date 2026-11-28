@@ -1,7 +1,7 @@
 import { StrictMode, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  ArrowLeftRight, ArrowRight, Bell, CalendarClock, CheckCheck, ChevronDown, ClipboardCheck, ClipboardList, Clock3, History, House,
+  ArrowLeftRight, ArrowRight, Bell, CalendarClock, CalendarDays, CheckCheck, ChevronDown, ClipboardCheck, ClipboardList, Clock3, History, House,
   LayoutDashboard, LogOut, Menu, Moon, RefreshCw, Settings, ShieldCheck, Smartphone, Sun, UserRound, UsersRound, Wifi, X, type LucideIcon,
 } from 'lucide-react';
 import { MotionConfig } from 'motion/react';
@@ -23,7 +23,7 @@ const adminNav: Nav[] = [
   { title: 'VẬN HÀNH', links: [['employees', UsersRound], ['attendance', Clock3], ['shifts', CalendarClock], ['timesheet', ClipboardList], ['approvals', ClipboardCheck]] },
   { title: 'QUẢN TRỊ', links: [['devices', Smartphone], ['networks', Wifi], ['notifications', Bell], ['audit', ShieldCheck], ['settings', Settings]] },
 ];
-const employeeNav: [string, LucideIcon][] = [['home', House], ['history', History], ['myDevice', Smartphone], ['profile', UserRound]];
+const employeeNav: [string, LucideIcon][] = [['home', House], ['history', History], ['leave', CalendarDays], ['myDevice', Smartphone], ['profile', UserRound]];
 const demoMode = import.meta.env.MODE === 'demo';
 const storedTheme = () => { try { return localStorage.getItem('ws:theme') || 'system'; } catch { return 'system'; } };
 
@@ -186,7 +186,7 @@ function App() {
   const employeePage = restricted ? 'myDevice' : Object.hasOwn(employeeTitle, page) ? page : 'home';
   const active = admin ? adminPage : employeePage;
   const label = admin ? adminTitle[active] ?? 'Hồ sơ' : employeeTitle[active];
-  const pending = data ? [...data.deviceRequests, ...data.attendanceRequests].filter(x => x.status === 'pending').length : 0;
+  const pending = data ? [...data.deviceRequests, ...data.attendanceRequests, ...data.leaveRequests].filter(x => x.status === 'pending').length : 0;
   const adminGroups = adminNav;
   const links = restricted ? employeeNav.filter(([key]) => key === 'myDevice') : employeeNav;
   const demoSwitch = () => { client.switchRole?.(admin ? 'employee' : 'admin'); navigate(admin ? 'home' : 'overview'); };

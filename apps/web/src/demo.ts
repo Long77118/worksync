@@ -3,11 +3,11 @@ import {
   recordsWithMissingOut, requestedTimesFit, workedOverlap, workDate, workDates,
 } from '../../../packages/shared/attendance';
 import { canonicalCidr, matchNetwork } from '../../../packages/shared/network';
-import { lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation } from '../../../packages/shared/rotations';
+import { lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon } from '../../../packages/shared/rotations';
 import type {
-  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, Network, Role, RotationConfig, Session, Settings, Shift, ShiftRotation, User,
+  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, LeaveRequest, Network, Role, RotationConfig, Session, Settings, Shift, ShiftRotation, User,
 } from '../../../packages/types';
-import { adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, networkForm, rescheduleForm, rotationConfig, rotationSaveForm } from '../../../packages/validation';
+import { adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, leaveDecisionForm, leaveForm, networkForm, rescheduleForm, rotationConfig, rotationSaveForm } from '../../../packages/validation';
 import type { Call, Client } from './client';
 import { UIError } from './client';
 import { demoNotifications } from './notification-demo';
@@ -73,6 +73,7 @@ function seed(): AdminSnapshot {
   return {
     staff, assignments, attendance, shifts: [...shifts], devices: [...pendingDevices, ...devices], sourceIp: '203.0.113.24',
     deviceRequests: pendingDevices.map(d => ({ id: d.id, deviceId: d.id, userId: d.userId, reason: 'Đổi sang điện thoại mới.', status: 'pending', createdAt: d.createdAt })),
+    leaveRequests: [],
     attendanceRequests: [{
       id: requestedShift.id, userId: requestedShift.userId, date: requestDate, checkIn: instant(requestDate, '08:00'),
       checkOut: instant(requestDate, '17:00'), reason: 'Xin điều chỉnh giờ công.', createdAt: now(), status: 'pending',
@@ -93,6 +94,7 @@ function restore(): DemoSnapshot {
     const stored = sessionStorage.getItem('ws:demo:v1');
     if (stored) {
       const data = JSON.parse(stored) as DemoSnapshot;
+      data.leaveRequests ??= [];
       data.staff = data.staff.map(user => {
         const old = /^nhanvien(\d+)@example\.test$/.exec(user.email ?? '');
         if (!old || user.phone || user.id !== 'emp' + old[1]) return user;
@@ -128,6 +130,26 @@ export function demoClient(): Client {
   const markRotationChange = (row?: Assignment) => {
     if (row?.rotationId) (data.rotationOverrides ??= []).push(assignmentKey(row.userId, row.date));
   };
+  const calendar = (rotation: ShiftRotation, extraLeave?: string, removed?: ReadonlySet<string>) => {
+    const uid = rotation.userId;
+    const protectedDates = new Map<string, string>();
+    for (const key of data.rotationOverrides ?? []) {
+      const [userId, date] = key.split('~');
+      if (userId === uid) protectedDates.set(date, manualRotationIssue);
+    }
+    for (const row of [...data.attendance, ...data.attendanceRequests.filter(request => request.status === 'pending')]) {
+      if (row.userId === uid) protectedDates.set(row.date, lockedRotationIssue);
+    }
+    const daysOff = data.leaveRequests.filter(row => row.userId === uid && row.status === 'approved').map(row => row.date);
+    if (extraLeave) daysOff.push(extraLeave);
+    return planRotation({ ...rotation, config: { ...rotation.config, daysOff: [...rotation.config.daysOff, ...daysOff] } },
+      now(), data.assignments.filter(row => row.userId === uid && !removed?.has(row.id)), protectedDates);
+  };
+  const applyCalendar = (plan: ReturnType<typeof calendar> | null, ignored: Iterable<string> = []) => {
+    const saved = plan?.save ?? [];
+    const replaced = new Set([...ignored, ...(plan?.remove ?? []), ...saved.map(row => row.id)]);
+    data.assignments = [...data.assignments.filter(row => !replaced.has(row.id)), ...saved];
+  };
   const rotationCalendar = (uid: string, config: RotationConfig) => {
     if (!data.staff.some(user => user.id === uid && user.enabled)) throw new UIError('Chỉ lập lịch cho nhân viên đang hoạt động.');
     const current = data.rotations?.[uid];
@@ -140,16 +162,7 @@ export function demoClient(): Client {
     const rotation = { revision: createId(), userId: uid, config, shifts };
     const conflictDay = overlappingRotationPhase(rotation);
     if (conflictDay) throw new UIError('Hai ca của ngày ' + conflictDay + ' bị trùng giờ.');
-    const protectedDates = new Map<string, string>();
-    for (const key of data.rotationOverrides ?? []) {
-      const [userId, date] = key.split('~');
-      if (userId === uid) protectedDates.set(date, manualRotationIssue);
-    }
-    for (const row of [...data.attendance, ...data.attendanceRequests.filter(request => request.status === 'pending')]) {
-      if (row.userId === uid) protectedDates.set(row.date, lockedRotationIssue);
-    }
-    const plan = planRotation(rotation, now(), data.assignments.filter(row => row.userId === uid), protectedDates);
-    return { rotation, plan };
+    return { rotation, plan: calendar(rotation) };
   };
   const work = (uid = user().id) => {
     const time = now();
@@ -216,6 +229,21 @@ export function demoClient(): Client {
       return { records: recordsWithMissingOut(records, shifts, now()), assignments: shifts.filter(row => inRange(row.date)) };
     };
     if (path.pathname === '/employee/home') return work() as T;
+    if (path.pathname === '/employee/leave') {
+      if (role !== 'employee' || !access()) throw new UIError('Cần đăng nhập trên thiết bị nhân viên đã được duyệt.');
+      const uid = user().id;
+      if (method === 'GET') return structuredClone(data.leaveRequests.filter(row => row.userId === uid)) as T;
+      const inputData = leaveForm.safeParse(input);
+      if (!inputData.success) throw new UIError('Chọn ngày và nhập lý do xin nghỉ.');
+      const { date, reason } = inputData.data;
+      if (date < workDate(now())) throw new UIError('Hãy chọn ngày nghỉ từ hôm nay trở đi.');
+      const id = assignmentKey(uid, date);
+      if (data.leaveRequests.some(row => row.id === id && row.status !== 'rejected')) throw new UIError('Bạn đã có đơn nghỉ cho ngày này.');
+      const row: LeaveRequest = { id, userId: uid, date, reason, status: 'pending', createdAt: now() };
+      data.leaveRequests = [row, ...data.leaveRequests.filter(request => request.id !== id)];
+      addAudit('leave.requested', id);
+      return row as T;
+    }
     if (path.pathname === '/employee/history') return {
       ...attendanceInRange(user().id),
       requests: data.attendanceRequests.filter(r => r.userId === user().id),
@@ -255,11 +283,40 @@ export function demoClient(): Client {
         throw new UIError('Lịch lặp đã thay đổi. Hãy mở lại để xem bản mới.');
       }
       const { rotation, plan } = rotationCalendar(id, draft.data.config);
-      const replaced = new Set([...plan.remove, ...plan.save.map(row => row.id)]);
-      data.assignments = [...data.assignments.filter(row => !replaced.has(row.id)), ...plan.save];
+      applyCalendar(plan);
       (data.rotations ??= {})[id] = rotation;
       addAudit('shift.rotation_saved', id);
       return { rotation, preview: plan.preview } as T;
+    }
+    if (collection === 'leave-requests' && id) {
+      const draft = leaveDecisionForm.safeParse(input);
+      if (!draft.success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
+      const row = data.leaveRequests.find(item => item.id === id);
+      if (!row || row.status !== 'pending') throw new UIError('Đơn nghỉ này đã được xử lý.');
+      if (row.createdAt !== draft.data.expectedCreatedAt) throw new UIError('Đơn nghỉ đã thay đổi. Hãy tải lại và kiểm tra trước khi duyệt.');
+      const at = now();
+      if (draft.data.approve) {
+        if (row.date < workDate(at)) throw new UIError('Ngày xin nghỉ đã qua.');
+        if (!data.staff.some(person => person.id === row.userId && person.enabled)) throw new UIError('Tài khoản nhân viên hiện không hoạt động.');
+        const onDay = (item: { userId: string; date: string }) => item.userId === row.userId && item.date === row.date;
+        const assigned = data.assignments.filter(onDay);
+        if (data.attendance.some(onDay) || assigned.some(shift => shift.startsAt <= at)) {
+          throw new UIError('Ngày xin nghỉ có ca đã bắt đầu hoặc có giờ chấm công.');
+        }
+        const generated = new Set(assigned.flatMap(shift => shift.rotationId === row.userId ? [shift.id] : []));
+        if (data.attendanceRequests.some(request => request.status === 'pending' && generated.has(request.id))) {
+          throw new UIError('Hãy xử lý yêu cầu điều chỉnh của ca trước khi duyệt nghỉ.');
+        }
+        const rotation = data.rotations?.[row.userId];
+        const plan = rotation?.config.enabled && row.date <= dayOffset(workDate(at), rotationHorizon)
+          ? calendar(rotation, row.date, generated) : null;
+        applyCalendar(plan, generated);
+      }
+      row.status = draft.data.approve ? 'approved' : 'rejected';
+      row.decidedAt = at;
+      row.decisionReason = draft.data.reason;
+      addAudit('leave.' + row.status, id);
+      return row as T;
     }
     if (collection === 'employees') {
       if (id) {

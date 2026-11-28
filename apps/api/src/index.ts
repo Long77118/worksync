@@ -18,11 +18,12 @@ import { cleanup } from './maintenance';
 import { notificationRoutes } from './notification-routes';
 import { cleanupNotifications, runNotifications } from './notifications';
 import { getRotation, previewRotation, rotationCron, runRotations, saveRotation } from './rotations';
+import { employeeLeave, requestLeave, reviewLeave } from './leave';
 import type { Assignment, Attendance, AttendanceRequest } from '../../../packages/types';
 import { adjustmentBaseVersion, requestedTimesFit } from '../../../packages/shared/attendance';
 import {
   action, adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, dateRange, decisionForm, employeeForm, employeePasswordReset, employeeUpdate, enrollFinish,
-  enrollOptions, id, networkForm, punchFinish, reason, rescheduleForm, rotationConfig, rotationSaveForm, settingsForm, shiftForm,
+  enrollOptions, id, leaveDecisionForm, leaveForm, networkForm, punchFinish, reason, rescheduleForm, rotationConfig, rotationSaveForm, settingsForm, shiftForm,
 } from '../../../packages/validation';
 import { z } from 'zod';
 
@@ -110,6 +111,8 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
     await approved(c.var.db, c.var.actor.user, await binding(c));
     return c.json(await workState(c.var.db, c.var.actor.user.id, iso()));
   });
+  app.get('/v1/employee/leave', async c => c.json(await employeeLeave(c.var.db, c.var.actor, await binding(c))));
+  app.post('/v1/employee/leave', async c => c.json(await requestLeave(c.var.db, c.var.actor, await binding(c), await body(c, leaveForm)), 201));
   app.get('/v1/employee/history', async c => {
     const { db, actor } = c.var;
     const dates = range(c);
@@ -190,6 +193,7 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
   app.put('/v1/admin/attendance/:id', async c => c.json(await directAdjust(c.var.db, c.var.actor, param(c), await body(c, adminAdjustmentForm))));
   app.delete('/v1/admin/attendance/:id', async c => c.json(await removeAttendance(c.var.db, c.var.actor, param(c), await body(c, attendanceDeleteForm))));
   app.post('/v1/admin/attendance-requests/:id', async c => c.json(await reviewAdjustment(c.var.db, c.var.actor, param(c), await body(c, decisionForm))));
+  app.post('/v1/admin/leave-requests/:id', async c => c.json(await reviewLeave(c.var.db, c.var.actor, param(c), await body(c, leaveDecisionForm))));
   app.put('/v1/admin/settings', async c => c.json(await saveSettings(c.var.db, c.var.actor, await body(c, settingsForm))));
   app.route('/v1', notificationRoutes);
   app.notFound(c => c.json({ error: { code: 'NOT_FOUND', message: 'Không tìm thấy chức năng.' } }, 404));

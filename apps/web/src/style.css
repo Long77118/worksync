@@ -263,7 +263,7 @@ input:not([type="checkbox"]),textarea,select { border:1px solid var(--line); pad
 .app-employee .body-shell { padding-bottom:calc(60px + env(safe-area-inset-bottom)); }
 .app-employee .topbar { position:sticky; top:0; z-index:5; padding-inline:clamp(12px,5vw,35px); }
 .bottom-nav { position:fixed; z-index:5; bottom:0; left:0; right:0; min-height:58px; padding:4px max(8px,env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left)); border-top:1px solid var(--line); background:var(--surface); display:flex; align-items:center; justify-content:center; }
-.bottom-nav button { display:grid; place-items:center; gap:3px; color:var(--muted); min-height:45px; border-radius:9px; padding:3px; width:min(24%,135px); font-size:10px; font-weight:600; }
+.bottom-nav button { display:grid; place-items:center; gap:3px; color:var(--muted); min-height:45px; border-radius:9px; padding:3px; width:min(20%,135px); font-size:10px; font-weight:600; }
 .bottom-nav button[aria-current] { color:var(--accent); background:var(--tint); font-weight:700; }
 .app-employee .toast { bottom:calc(70px + env(safe-area-inset-bottom)); }
 .employee-card .card-head { padding-bottom:10px; }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Fingerprint, LogIn, LogOut, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
-import type { Assignment, Attendance, AttendanceRequest, EmployeeHome, Session } from '../../../packages/types';
+import type { Assignment, Attendance, AttendanceRequest, EmployeeHome, LeaveRequest, Session } from '../../../packages/types';
 import { employeePasswordMin, passwordMax } from '../../../packages/shared/accounts';
 import { dayOffset, duration, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
 import { errorText, type Client, UIError } from './client';
@@ -8,9 +8,9 @@ import { adjustmentFields, adjustmentInput } from './admin';
 import { CompletedWorkNotification, NotificationControls } from './notifications';
 import { attendanceView, employeeShiftStatus } from './attendance-view';
 import { Status, statusFor } from './overview';
-import { asText, Avatar, Badge, dd, Empty, hm, Loading, longDate, type ModalContent, Notice, PageTitle, queryDays, shiftLabel } from './ui';
+import { asText, Avatar, Badge, dd, Empty, hm, Loading, longDate, type ModalContent, Notice, PageTitle, queryDays, shiftLabel, Table } from './ui';
 
-export const employeeTitle: Record<string, string> = { home: 'Chấm công', history: 'Lịch sử', myDevice: 'Thiết bị', profile: 'Hồ sơ' };
+export const employeeTitle: Record<string, string> = { home: 'Chấm công', history: 'Lịch sử', leave: 'Xin nghỉ', myDevice: 'Thiết bị', profile: 'Hồ sơ' };
 interface Props {
   page: string; client: Client; session: Session; home: EmployeeHome | null; online: boolean;
   refresh(): void; refreshing: boolean; navigate(page: string): void; open(content: ModalContent): void; notify(message: string, error?: boolean): void;
@@ -309,9 +309,47 @@ function Profile({ session, client, open, notify, theme, setTheme }: Props) {
     {session.user.role === 'employee' && <NotificationControls client={client} notify={notify} />}
   </>;
 }
+function LeavePage({ client, open, online, refresh, refreshing, session }: Props) {
+  const [rows, setRows] = useState<LeaveRequest[]>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let live = true;
+    void client.call<LeaveRequest[]>('/employee/leave').then(value => {
+      if (live) { setRows(value); setError(''); }
+    }).catch(error => { if (live) setError(errorText(error)); });
+    return () => { live = false; };
+  }, [client, session.now]);
+  const send = () => open({
+    title: 'Gửi đơn xin nghỉ', submit: 'Gửi đơn', success: 'Đã gửi đơn xin nghỉ.',
+    fields: [
+      { name: 'date', label: 'Ngày xin nghỉ', type: 'date', value: workDate(session.now) },
+      { name: 'reason', label: 'Lý do xin nghỉ', type: 'textarea', minLength: 5, maxLength: 400 },
+    ],
+    run: async form => {
+      await client.call('/employee/leave', 'POST', { date: asText(form, 'date'), reason: asText(form, 'reason') });
+    },
+  });
+  return <>
+    <PageTitle title="Xin nghỉ" subtitle="Gửi đơn nghỉ cả ngày và theo dõi quyết định.">
+      <button className="button" disabled={!online || refreshing} onClick={refresh}>Làm mới trạng thái</button>
+      <button className="button primary" disabled={!online} onClick={send}>Tạo đơn xin nghỉ</button>
+    </PageTitle>
+    {error && <Notice>{error}</Notice>}
+    {!rows && !error && <Loading />}
+    {rows && <section className="card employee-card">
+      <Table mobileCards headers={['Ngày xin nghỉ', 'Lý do', 'Trạng thái', 'Phản hồi']}
+        rows={rows.map(row => ({
+          key: row.id, cells: [dd(row.date), row.reason, <Badge tone={row.status === 'pending' ? 'amber' : row.status === 'approved' ? 'green' : 'rose'}>
+            {row.status === 'pending' ? 'Chờ duyệt' : row.status === 'approved' ? 'Đã duyệt' : 'Đã từ chối'}</Badge>, row.decisionReason ?? '—'],
+        }))} empty="Bạn chưa có đơn xin nghỉ." />
+    </section>}
+  </>;
+}
+
 export function EmployeePage(props: Props) {
   if (props.page === 'profile') return <Profile {...props} />;
   if (!props.session.deviceAccess || props.page === 'myDevice') return <MyDevice {...props} />;
+  if (props.page === 'leave') return <LeavePage {...props} />;
   if (props.page === 'history') return <HistoryPage {...props} />;
   return <Home {...props} />;
 }

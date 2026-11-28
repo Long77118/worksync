@@ -53,6 +53,10 @@ export interface AttendanceRequest {
   reason: string; createdAt: string; status: Decision; decidedAt?: string; decisionReason?: string;
   baseVersion?: string;
 }
+export interface LeaveRequest {
+  id: string; userId: string; date: string; reason: string; status: Decision; createdAt: string;
+  decidedAt?: string; decisionReason?: string;
+}
 export interface Audit {
   id: string; actor: string; action: string; target: string; at: string; detail: string;
 }
@@ -69,7 +73,7 @@ export interface EmployeeHome {
 }
 export interface Dashboard {
   staff: User[]; attendance: Attendance[]; assignments: Assignment[];
-  devices: DeviceView[]; deviceRequests: DeviceRequest[]; attendanceRequests: AttendanceRequest[];
+  devices: DeviceView[]; deviceRequests: DeviceRequest[]; attendanceRequests: AttendanceRequest[]; leaveRequests: LeaveRequest[];
   audits: Audit[]; networks: Network[]; shifts: Shift[]; settings: Settings;
 }
 export interface AdminSnapshot extends Dashboard {

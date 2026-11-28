@@ -64,6 +64,8 @@ export const adjustmentForm = attendanceTimes.extend({ assignmentId: id, reason 
 export const adminAdjustmentForm = adjustmentForm.extend({ expected: attendanceTimes.nullable().optional() }).strict();
 export const attendanceDeleteForm = z.object({ reason, expected: attendanceTimes }).strict();
 export const decisionForm = z.object({ approve: z.boolean(), reason }).strict();
+export const leaveForm = z.object({ date, reason }).strict();
+export const leaveDecisionForm = decisionForm.extend({ expectedCreatedAt: z.iso.datetime({ precision: 3 }) }).strict();
 export const settingsForm = z.object({ workplaceName: text(), address: z.string().trim().max(240) }).strict();
 export const dateRange = z.object({ from: date, to: date }).refine(q => q.from <= q.to && Date.parse(q.to) - Date.parse(q.from) <= 100 * 86400000);
 

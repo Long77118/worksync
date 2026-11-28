@@ -290,6 +290,30 @@ test('quản trị: xem trước và áp dụng hai ca A/B qua ngày nghỉ', as
   await expect(page.getByLabel('Ngày B · Ca 2')).toHaveValue('overnight');
   await expect(page.getByRole('button', { name: 'Bỏ ngày nghỉ 30/11/2026' })).toBeVisible();
 });
+test('nhân viên gửi đơn xin nghỉ và thấy quyết định của quản trị', async ({ page }) => {
+  await page.goto('/');
+  const toggle = page.getByRole('button', { name: 'Chế độ demo' });
+  await toggle.click();
+  const leave = page.getByRole('button', { name: 'Xin nghỉ', exact: true });
+  await leave.click();
+  await page.getByRole('button', { name: 'Tạo đơn xin nghỉ' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Ngày xin nghỉ').fill('2026-11-28');
+  await dialog.getByLabel('Lý do xin nghỉ').fill('Xin nghỉ để giải quyết việc riêng.');
+  await dialog.getByRole('button', { name: 'Gửi đơn' }).click();
+  const row = page.getByRole('row').filter({ hasText: 'Xin nghỉ để giải quyết việc riêng.' });
+  await expect(row).toContainText('Chờ duyệt');
+  await toggle.click();
+  await page.goto('/#approvals');
+  await row.getByRole('button', { name: 'Duyệt', exact: true }).click();
+  await dialog.getByLabel('Lý do').fill('Đã xác nhận lịch nghỉ.');
+  await dialog.getByRole('button', { name: 'Phê duyệt' }).click();
+  await expect(dialog).toBeHidden();
+  await toggle.click();
+  await leave.click();
+  await expect(row).toContainText('Đã duyệt');
+  await expect(row).toContainText('Đã xác nhận lịch nghỉ.');
+});
 test('bản demo tải font và khóa lượt chấm công khi offline', async ({ page, context }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Tổng quan' })).toBeVisible();
