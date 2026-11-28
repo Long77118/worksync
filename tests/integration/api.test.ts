@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../apps/api/src/index';
-import { changeAccount, checkActor, createAccount, lookupAccount } from '../../apps/api/src/identity';
+import { changeAccount, checkActor, createAccount, lookupAccount, resetAccountPassword } from '../../apps/api/src/identity';
 import { AppError } from '../../apps/api/src/http';
 import { digest, hmac, verifyFirebase } from '../../apps/api/src/crypto';
 import type { Device, Credential, Env } from '../../apps/api/src/models';
@@ -15,7 +15,7 @@ import type { Action, Attendance, AttendanceRequest, Shift, User } from '../../p
 vi.mock('../../apps/api/src/identity', async importOriginal => {
   const identity = await importOriginal<typeof import('../../apps/api/src/identity')>();
   return { ...identity, changeAccount: vi.fn<typeof identity.changeAccount>(), createAccount: vi.fn<typeof identity.createAccount>(),
-    lookupAccount: vi.fn<typeof identity.lookupAccount>() };
+    lookupAccount: vi.fn<typeof identity.lookupAccount>(), resetAccountPassword: vi.fn<typeof identity.resetAccountPassword>() };
 });
 
 vi.mock('@simplewebauthn/server', async importOriginal => {
@@ -84,6 +84,7 @@ beforeEach(async () => {
   vi.mocked(changeAccount).mockReset().mockResolvedValue(undefined);
   vi.mocked(createAccount).mockReset().mockResolvedValue(undefined);
   vi.mocked(lookupAccount).mockReset().mockResolvedValue(null);
+  vi.mocked(resetAccountPassword).mockReset().mockResolvedValue(undefined);
   db = new MemoryDb();
   env = { APP_ENV: 'development', WEB_ORIGIN: 'http://localhost:5173', API_ORIGIN: 'http://localhost:8787', RP_ID: 'localhost',
     FIREBASE_PROJECT_ID: 'dev-test', GOOGLE_SERVICE_EMAIL: '', GOOGLE_PRIVATE_KEY: '',
@@ -208,6 +209,35 @@ describe('Cấp tài khoản nhân viên bằng số điện thoại', () => {
     const response = await api('/device/register/options', { data: { label: 'Điện thoại mới', reason: 'Đổi thiết bị làm việc.', fingerprint } });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ options: { user: { name: '+84912345678' } } });
+  });
+  it('chỉ quản trị viên được đặt lại mật khẩu theo số điện thoại và thu hồi phiên cũ', async () => {
+    const path = '/admin/employees/emp/reset-password';
+    const data = { password: 'Mật khẩu mẫu 123' };
+    expect((await api(path, { as: 'adm', data })).status).toBe(409);
+    db.data.set('users/emp', { ...employee, email: undefined, phone: '+84912345678' });
+    expect((await api(path, { data })).status).toBe(403);
+    expect((await api(path, { as: 'adm', data: { password: 'abc' } })).status).toBe(400);
+    expect(resetAccountPassword).not.toHaveBeenCalled();
+
+    const validAfter = Math.floor(Date.parse(now) / 1000) + 1;
+    expect((await api(path, { as: 'adm', data })).status).toBe(200);
+    expect(resetAccountPassword).toHaveBeenCalledExactlyOnceWith(env, employee.id, data.password, validAfter);
+    expect(await db.get('users/emp')).toMatchObject({ activeDeviceId: 'dev', validAfter });
+    expect(await db.get('users/emp')).not.toHaveProperty('password');
+    const resets = await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'employee.password_reset' }] });
+    expect(resets).toEqual([expect.objectContaining({
+      action: 'employee.password_reset', actor: admin.id, target: employee.id, detail: '',
+    })]);
+    expect((await api('/session')).status).toBe(401);
+  });
+  it('giữ nguyên hồ sơ khi Firebase từ chối mật khẩu mới', async () => {
+    const user = { ...employee, email: undefined, phone: '+84912345678' };
+    db.data.set('users/emp', user);
+    vi.mocked(resetAccountPassword).mockRejectedValueOnce(new AppError(400, 'PASSWORD', 'Mật khẩu không đáp ứng chính sách Firebase.'));
+    const response = await api('/admin/employees/emp/reset-password', { as: 'adm', data: { password: 'abcdefg' } });
+    expect(response.status).toBe(400);
+    expect(await db.get('users/emp')).toEqual(user);
+    expect(await db.query('auditLogs')).toHaveLength(0);
   });
 });
 describe('Xóa dữ liệu quản trị', () => {

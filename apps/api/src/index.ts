@@ -10,7 +10,7 @@ import { approved, proof, punch, punchOptions, register, registrationOptions, se
 import { currentActor, audit, datedWork, workState } from './records';
 import { matchNetwork, networkPolicy, sourceIp } from './network';
 import {
-  addEmployee, assignShift, directAdjust, removeAssignment, removeEmployee, removeNetwork, removeShift, reviewAdjustment, reviewDevice, revokeDevice,
+  addEmployee, assignShift, directAdjust, removeAssignment, removeEmployee, removeNetwork, removeShift, resetEmployeePassword, reviewAdjustment, reviewDevice, revokeDevice,
   saveNetwork, saveSettings, saveShift, securityHistory, snapshot, updateEmployee,
 } from './admin';
 import { cleanup } from './maintenance';
@@ -19,7 +19,7 @@ import { cleanupNotifications, runNotifications } from './notifications';
 import type { Assignment, Attendance, AttendanceRequest } from '../../../packages/types';
 import { adjustmentBaseVersion, requestedTimesFit } from '../../../packages/shared/attendance';
 import {
-  action, adjustmentForm, assignmentForm, dateRange, decisionForm, employeeForm, employeeUpdate, enrollFinish,
+  action, adjustmentForm, assignmentForm, dateRange, decisionForm, employeeForm, employeePasswordReset, employeeUpdate, enrollFinish,
   enrollOptions, id, networkForm, punchFinish, reason, settingsForm, shiftForm,
 } from '../../../packages/validation';
 import { z } from 'zod';
@@ -160,6 +160,10 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
   app.get('/v1/admin/network/test', async c => c.json({ ip: c.var.ip, match: matchNetwork(c.var.ip, await networkPolicy(c.var.db)) }));
   app.post('/v1/admin/employees', async c => c.json(await addEmployee(c.env, c.var.db, c.var.actor, await body(c, employeeForm)), 201));
   app.put('/v1/admin/employees/:id', async c => c.json(await updateEmployee(c.env, c.var.db, c.var.actor, param(c), await body(c, employeeUpdate))));
+  app.post('/v1/admin/employees/:id/reset-password', async c => {
+    const { password } = await body(c, employeePasswordReset);
+    return c.json(await resetEmployeePassword(c.env, c.var.db, c.var.actor, param(c), password));
+  });
   app.delete('/v1/admin/employees/:id', async c => c.json(await removeEmployee(c.env, c.var.db, c.var.actor, param(c))));
   app.post('/v1/admin/device-requests/:id', async c => c.json(await reviewDevice(c.var.db, c.var.actor, param(c), await body(c, decisionForm))));
   app.post('/v1/admin/devices/:id/revoke', async c => {

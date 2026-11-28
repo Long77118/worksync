@@ -6,7 +6,7 @@ import { canonicalCidr, matchNetwork } from '../../../packages/shared/network';
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, Network, Role, Session, Settings, Shift, User,
 } from '../../../packages/types';
-import { adjustmentForm, assignmentForm, employeeForm, networkForm } from '../../../packages/validation';
+import { adjustmentForm, assignmentForm, employeeForm, employeePasswordReset, networkForm } from '../../../packages/validation';
 import type { Call, Client } from './client';
 import { UIError } from './client';
 import { demoNotifications } from './notification-demo';
@@ -218,6 +218,14 @@ export function demoClient(): Client {
       if (id) {
         const target = data.staff.find(x => x.id === id);
         if (!target) throw new UIError('Không tìm thấy nhân viên.');
+        if (operation === 'reset-password' && method === 'POST') {
+          if (!target.phone || target.deletedAt || target.deletionRequestedAt) {
+            throw new UIError('Không thể đặt lại mật khẩu cho tài khoản này.');
+          }
+          if (!employeePasswordReset.safeParse(input).success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
+          addAudit('employee.password_reset', id);
+          return { ok: true } as T;
+        }
         if (method === 'DELETE') {
           if (target.deletedAt) return { ok: true } as T;
           const at = now();

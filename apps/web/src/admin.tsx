@@ -58,6 +58,21 @@ function EmployeeList({ client, data, open }: Props) {
       }
     },
   });
+  const resetPassword = (u: User) => open({
+    title: 'Đặt lại mật khẩu',
+    note: 'Đặt mật khẩu mới cho ' + u.name + ' (' + u.phone + '). Nhân viên sẽ phải đăng nhập lại.',
+    submit: 'Đặt lại mật khẩu',
+    success: 'Đã đặt lại mật khẩu cho ' + u.name + '.',
+    fields: [
+      { name: 'password', label: 'Mật khẩu mới', type: 'password', autoComplete: 'new-password', minLength: employeePasswordMin, maxLength: passwordMax },
+      { name: 'confirmPassword', label: 'Nhập lại mật khẩu mới', type: 'password', autoComplete: 'new-password', minLength: employeePasswordMin, maxLength: passwordMax },
+    ],
+    run: async form => {
+      const password = asText(form, 'password');
+      if (password !== asText(form, 'confirmPassword')) throw new UIError('Hai mật khẩu chưa khớp.');
+      await client.call('/admin/employees/' + u.id + '/reset-password', 'POST', { password });
+    },
+  });
   const remove = (u: User) => open({
     title: 'Xóa nhân viên', submit: 'Xóa nhân viên', danger: true, fields: [],
     note: 'Xóa ' + u.name + ' khỏi danh sách và thu hồi quyền đăng nhập. Lịch đã phân và lịch sử chấm công vẫn dùng được để đối soát.',
@@ -78,6 +93,7 @@ function EmployeeList({ client, data, open }: Props) {
             {u.deletionRequestedAt ? 'Đang xóa' : u.enabled ? 'Hoạt động' : 'Vô hiệu hóa'}</Badge>,
           dd(u.createdAt), <div className="inline-actions">
             {!u.deletionRequestedAt && editButton('Sửa ' + u.name, () => change(u))}
+            {u.phone && !u.deletionRequestedAt && actionButton('Đặt lại mật khẩu', () => resetPassword(u))}
             {deleteButton('Xóa nhân viên ' + u.name, () => remove(u))}
           </div>],
       }))} empty="Không tìm thấy nhân viên." />

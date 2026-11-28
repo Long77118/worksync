@@ -20,6 +20,7 @@ export const auditLabel: Record<string, string> = {
   'device.request_superseded': 'đã gửi lại yêu cầu thiết bị', 'device.registration_started': 'đã bắt đầu đăng ký thiết bị',
   'network.updated': 'đã cập nhật mạng làm việc', 'network.deleted': 'đã xóa mạng làm việc', 'employee.created': 'đã tạo tài khoản',
   'employee.provisioning': 'đang tạo tài khoản', 'employee.updated': 'đã cập nhật nhân viên',
+  'employee.password_reset': 'đã đặt lại mật khẩu nhân viên',
   'employee.enabled': 'đã kích hoạt tài khoản', 'employee.disabled': 'đã vô hiệu hóa tài khoản',
   'employee.deletion_started': 'đã yêu cầu xóa nhân viên', 'employee.deleted': 'đã xóa nhân viên',
   'shift.saved': 'đã lưu mẫu ca', 'shift.deleted': 'đã xóa mẫu ca',

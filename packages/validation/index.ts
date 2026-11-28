@@ -12,10 +12,12 @@ export const fingerprint = z.string().regex(/^[a-zA-Z0-9_-]{8,128}$/);
 export const deviceSecret = z.string().regex(/^[a-f0-9]{64}$/);
 export const action = z.enum(['in', 'out']);
 const phone = z.string().max(40).transform(normalizePhone).pipe(z.string());
+const employeePassword = z.string().min(employeePasswordMin).max(passwordMax);
 export const employeeForm = z.object({
-  name: text(), phone, team: text(), password: z.string().min(employeePasswordMin).max(passwordMax),
+  name: text(), phone, team: text(), password: employeePassword,
 }).strict();
 export const employeeUpdate = z.object({ name: text(), team: text(), enabled: z.boolean() }).strict();
+export const employeePasswordReset = z.object({ password: employeePassword }).strict();
 export const enrollOptions = z.object({ label: text(60), reason, fingerprint }).strict();
 const encoded = z.string().regex(/^[A-Za-z0-9_-]+$/).max(24576);
 const baseCredential = {

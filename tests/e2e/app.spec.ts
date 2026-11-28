@@ -81,7 +81,7 @@ test('quản trị: chọn thứ tự ca 2 và 3 cho cùng một nhân viên', a
   await expect(afternoon).toBeVisible();
   await expect(page.getByRole('row', { name: /Nguyễn Hà Linh.*Ca 3 · Ca đêm/ })).toBeVisible();
 });
-test('quản trị: tạo nhân viên bằng số điện thoại và xóa sau khi xác nhận', async ({ page }) => {
+test('quản trị: tạo, đặt lại mật khẩu và xóa tài khoản số điện thoại', async ({ page }) => {
   await page.goto('/#employees');
   await page.getByRole('button', { name: 'Thêm nhân viên' }).click();
   const dialog = page.getByRole('dialog');
@@ -94,6 +94,16 @@ test('quản trị: tạo nhân viên bằng số điện thoại và xóa sau k
   await dialog.getByRole('button', { name: 'Tạo tài khoản' }).click();
   await expect(dialog).toBeHidden();
   const employee = page.getByRole('row', { name: /Nhân viên điện thoại.*\+12025550199/ });
+  await employee.getByRole('button', { name: 'Đặt lại mật khẩu' }).click();
+  await dialog.getByLabel('Mật khẩu mới', { exact: true }).fill('Mật khẩu tạm 123');
+  const confirmation = dialog.getByLabel('Nhập lại mật khẩu mới', { exact: true });
+  await confirmation.fill('Không khớp 123');
+  await dialog.getByRole('button', { name: 'Đặt lại mật khẩu', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('Hai mật khẩu chưa khớp.');
+  await confirmation.fill('Mật khẩu tạm 123');
+  await dialog.getByRole('button', { name: 'Đặt lại mật khẩu', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText('Đã đặt lại mật khẩu cho Nhân viên điện thoại.', { exact: true })).toBeVisible();
   const remove = employee.getByRole('button', { name: 'Xóa nhân viên Nhân viên điện thoại' });
   await remove.click();
   await dialog.getByRole('button', { name: 'Hủy', exact: true }).click();

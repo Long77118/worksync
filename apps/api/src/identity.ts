@@ -30,6 +30,9 @@ export async function createAccount(env: Env, user: User, loginEmail: string, pa
 export async function changeAccount(env: Env, uid: string, disabled: boolean, validAfter?: number) {
   await identity(env, 'update', { localId: uid, disableUser: disabled, validSince: validAfter?.toString() });
 }
+export async function resetAccountPassword(env: Env, uid: string, password: string, validAfter: number) {
+  await identity(env, 'update', { localId: uid, password, validSince: String(validAfter) });
+}
 export interface Actor { user: User; authTime: number }
 export function checkActor(user: User | null, actor: Actor, admin = false): User {
   if (!user?.enabled || user.provisioning || user.deletionRequestedAt || user.deletedAt) {

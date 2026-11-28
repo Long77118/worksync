@@ -6,7 +6,7 @@ import { employeeAuthEmail } from '../../../packages/shared/accounts';
 import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentSlots, calculate, dayOffset, instant, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
 import type { adjustmentForm, assignmentForm, decisionForm, employeeForm, employeeUpdate, networkForm, shiftForm } from '../../../packages/validation';
 import { audit, currentActor, datedWork, defaultSettings, requireSeparateWorkedTime, settingsPath } from './records';
-import { changeAccount, createAccount, lookupAccount, type Actor } from './identity';
+import { changeAccount, createAccount, lookupAccount, resetAccountPassword, type Actor } from './identity';
 import { deviceRequestPath, deviceView, retire } from './device';
 import { matchNetwork, NETWORK_PATH, networkPolicy, normalizeCidr } from './network';
 import { digest } from './crypto';
@@ -137,6 +137,28 @@ export async function updateEmployee(env: Env, db: Database, actor: Actor, uid: 
     tx.set(userPath(uid), next);
     audit(tx, actor.user.id, input.enabled ? 'employee.enabled' : 'employee.disabled', uid);
     return publicUser(next);
+  });
+}
+
+export async function resetEmployeePassword(env: Env, db: Database, actor: Actor, uid: string, password: string) {
+  const previousCutoff = await db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const user = must(await tx.get<EmployeeState>(userPath(uid)), 'Không tìm thấy nhân viên.');
+    if (user.role !== 'employee' || !user.phone || user.provisioning || user.deletionRequestedAt || user.deletedAt) {
+      throw conflict('Không thể đặt lại mật khẩu cho tài khoản này.');
+    }
+    if (user.accountOp) throw conflict('Cần hoàn tất thay đổi trạng thái đang chờ trước.');
+    return user.validAfter ?? 0;
+  });
+  // Advance past the current second because Firebase ID tokens use whole-second authentication times.
+  const validSince = Math.max(previousCutoff, Math.floor(Date.now() / 1000) + 1);
+  await resetAccountPassword(env, uid, password, validSince);
+  const validAfter = Math.max(validSince, Math.floor(Date.now() / 1000) + 1);
+  return db.transaction(async tx => {
+    const user = must(await tx.get<EmployeeState>(userPath(uid)), 'Không tìm thấy nhân viên.');
+    if ((user.validAfter ?? 0) < validAfter) tx.set(userPath(uid), { ...user, validAfter });
+    audit(tx, actor.user.id, 'employee.password_reset', uid);
+    return { ok: true };
   });
 }
 
