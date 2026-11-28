@@ -44,7 +44,7 @@ test('quản trị: chọn thứ tự ca 2 và 3 cho cùng một nhân viên', a
   await expect(afternoon).toBeVisible();
   await expect(page.getByRole('row', { name: /Nguyễn Hà Linh.*Ca 3 · Ca đêm/ })).toBeVisible();
 });
-test('quản trị: tạo nhân viên bằng số điện thoại và mật khẩu 7 ký tự', async ({ page }) => {
+test('quản trị: tạo nhân viên bằng số điện thoại và xóa sau khi xác nhận', async ({ page }) => {
   await page.goto('/#employees');
   await page.getByRole('button', { name: 'Thêm nhân viên' }).click();
   const dialog = page.getByRole('dialog');
@@ -56,7 +56,34 @@ test('quản trị: tạo nhân viên bằng số điện thoại và mật kh�
   await password.fill('abcdefg');
   await dialog.getByRole('button', { name: 'Tạo tài khoản' }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByRole('row', { name: /Nhân viên điện thoại.*\+12025550199/ })).toBeVisible();
+  const employee = page.getByRole('row', { name: /Nhân viên điện thoại.*\+12025550199/ });
+  const remove = employee.getByRole('button', { name: 'Xóa nhân viên Nhân viên điện thoại' });
+  await remove.click();
+  await dialog.getByRole('button', { name: 'Hủy', exact: true }).click();
+  await expect(employee).toBeVisible();
+  await remove.click();
+  await dialog.getByRole('button', { name: 'Xóa nhân viên', exact: true }).click();
+  await expect(employee).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Danh sách nhân viên' })).toBeVisible();
+  await expect(employee).toHaveCount(0);
+});
+test('quản trị: xóa mẫu ca và giữ lịch đã phân', async ({ page }) => {
+  await page.goto('/#shifts');
+  const remove = page.getByRole('button', { name: 'Xóa mẫu ca Ca hành chính' });
+  await remove.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Xóa mẫu ca', exact: true }).click();
+  await expect(remove).toHaveCount(0);
+  await expect(page.getByRole('row', { name: /Lê Anh Tuấn.*Ca 1 · Ca hành chính/ })).toBeVisible();
+});
+test('quản trị: xóa mạng và xem nhật ký', async ({ page }) => {
+  await page.goto('/#networks');
+  const remove = page.getByRole('button', { name: 'Xóa mạng Văn phòng chính' });
+  await remove.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Xóa mạng', exact: true }).click();
+  await expect(remove).toHaveCount(0);
+  await expect(page.getByText('Đã xóa Văn phòng chính (203.0.113.24/32).')).toBeVisible();
+  await expect(page.getByText('203.0.113.24 · Chưa được cấp quyền')).toBeVisible();
 });
 test('nhân viên: xem tổng giờ và chọn điều chỉnh đúng ca trong cùng ngày', async ({ page }) => {
   await page.goto('/');

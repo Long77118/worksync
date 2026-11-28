@@ -6,7 +6,7 @@ export type Action = 'in' | 'out';
 export interface User {
   id: string; name: string; email?: string; phone?: string; role: Role; enabled: boolean; team: string;
   createdAt: string; activeDeviceId?: string; pendingDeviceId?: string; validAfter?: number;
-  provisioning?: boolean;
+  provisioning?: boolean; deletionRequestedAt?: string; deletedAt?: string;
 }
 export interface DeviceView {
   id: string; userId: string; label: string; state: DeviceState; createdAt: string;

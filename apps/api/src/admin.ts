@@ -19,12 +19,15 @@ const shiftPath = (id: string) => 'shifts/' + id;
 const assignmentPath = (id: string) => 'shiftAssignments/' + id;
 const requestPath = (id: string) => 'attendanceRequests/' + id;
 const devicePath = (id: string) => 'devices/' + id;
-const publicUser = ({ id, name, email, phone, role, enabled, team, createdAt }: User): User =>
-  ({ id, name, email, phone, role, enabled, team, createdAt });
+const publicUser = ({ id, name, email, phone, role, enabled, team, createdAt, deletionRequestedAt, deletedAt }: User): User =>
+  ({ id, name, email: deletedAt ? undefined : email, phone: deletedAt ? undefined : phone, role, enabled, team, createdAt, deletionRequestedAt, deletedAt });
+
+const networkHistoryFor = (db: Database, action: string) =>
+  db.query<Audit>('auditLogs', { filters: [eq('action', action)], order: { field: 'at', descending: true }, limit: 100 });
 
 export async function snapshot(db: Database, range: { from: string; to: string }, sourceIp: string | null): Promise<AdminSnapshot> {
   const [users, work, recentDevices, recentDeviceRequests, recentAttendanceRequests, audits, networks, shifts, settings,
-    activeDevices, pendingDevices, pendingDeviceRequests, pendingAttendanceRequests, networkHistory] = await Promise.all([
+    activeDevices, pendingDevices, pendingDeviceRequests, pendingAttendanceRequests, networkEdits, networkDeletions] = await Promise.all([
     db.query<User>('users'), datedWork(db, range),
     db.query<Device>('devices', { order: { field: 'createdAt', descending: true }, limit: 350 }),
     db.query<DeviceRequest>('deviceRequests', { order: { field: 'createdAt', descending: true }, limit: 250 }),
@@ -35,7 +38,7 @@ export async function snapshot(db: Database, range: { from: string; to: string }
     db.query<Device>('devices', { filters: [eq('state', 'pending')] }),
     db.query<DeviceRequest>('deviceRequests', { filters: [eq('status', 'pending')] }),
     db.query<AttendanceRequest>('attendanceRequests', { filters: [eq('status', 'pending')] }),
-    db.query<Audit>('auditLogs', { filters: [eq('action', 'network.updated')], order: { field: 'at', descending: true }, limit: 100 }),
+    networkHistoryFor(db, 'network.updated'), networkHistoryFor(db, 'network.deleted'),
   ]);
   const unique = <T extends { id: string }>(...groups: T[][]) => [...new Map(groups.flat().map(row => [row.id, row])).values()];
   return {
@@ -43,7 +46,8 @@ export async function snapshot(db: Database, range: { from: string; to: string }
     devices: unique(pendingDevices, activeDevices, recentDevices).map(deviceView),
     deviceRequests: unique(pendingDeviceRequests, recentDeviceRequests),
     attendanceRequests: unique(pendingAttendanceRequests, recentAttendanceRequests),
-    audits, networks, shifts, settings: settings ?? defaultSettings, sourceIp, networkHistory,
+    audits, networks, shifts, settings: settings ?? defaultSettings, sourceIp,
+    networkHistory: [...networkEdits, ...networkDeletions].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100),
   };
 }
 export function securityHistory(db: Database, range: { from: string; to: string }) {
@@ -104,7 +108,9 @@ export async function updateEmployee(env: Env, db: Database, actor: Actor, uid: 
   const staged = await db.transaction(async tx => {
     await currentActor(tx, actor, true);
     const row = must(await tx.get<EmployeeState>(userPath(uid)));
-    if (row.role !== 'employee' || row.provisioning) throw conflict('Không thể chỉnh sửa tài khoản này tại đây.');
+    if (row.role !== 'employee' || row.provisioning || row.deletionRequestedAt || row.deletedAt) {
+      throw conflict('Không thể chỉnh sửa tài khoản này tại đây.');
+    }
     if (row.accountOp && row.pendingEnabled !== input.enabled) throw conflict('Cần hoàn tất thay đổi trạng thái đang chờ trước.');
     if (row.accountOp) return row;
     const changed = row.enabled !== input.enabled;
@@ -131,6 +137,56 @@ export async function updateEmployee(env: Env, db: Database, actor: Actor, uid: 
     tx.set(userPath(uid), next);
     audit(tx, actor.user.id, input.enabled ? 'employee.enabled' : 'employee.disabled', uid);
     return publicUser(next);
+  });
+}
+
+export async function removeEmployee(env: Env, db: Database, actor: Actor, uid: string) {
+  const staged = await db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const user = must(await tx.get<EmployeeState>(userPath(uid)), 'Không tìm thấy nhân viên.');
+    if (user.role !== 'employee' || user.provisioning) throw conflict('Không thể xóa tài khoản này tại đây.');
+    if (user.deletedAt || user.deletionRequestedAt) return user;
+    if (user.accountOp) throw conflict('Cần hoàn tất thay đổi trạng thái đang chờ trước.');
+    const at = iso();
+    const next = { ...user, enabled: false, deletionRequestedAt: at,
+      validAfter: Math.max(user.validAfter ?? 0, Math.floor(Date.parse(at) / 1000) + 1) };
+    tx.set(userPath(uid), next);
+    audit(tx, actor.user.id, 'employee.deletion_started', uid, '', at);
+    return next;
+  });
+  if (staged.deletedAt) return { ok: true };
+  try {
+    if (await lookupAccount(env, uid)) await changeAccount(env, uid, true, staged.validAfter);
+  } catch {
+    throw new AppError(503, 'ACCOUNT_SYNC', 'Chưa đồng bộ được trạng thái với Firebase. Thử xóa lại để hoàn tất.');
+  }
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const user = must(await tx.get<EmployeeState>(userPath(uid)), 'Không tìm thấy nhân viên.');
+    if (user.deletedAt) return { ok: true };
+    const [active, pending, request] = await Promise.all([
+      user.activeDeviceId ? tx.get<Device>(devicePath(user.activeDeviceId)) : null,
+      user.pendingDeviceId ? tx.get<Device>(devicePath(user.pendingDeviceId)) : null,
+      user.pendingDeviceId ? tx.get<DeviceRequest>(deviceRequestPath(user.pendingDeviceId)) : null,
+    ]);
+    const at = iso();
+    const reason = 'Đã xóa tài khoản nhân viên.';
+    if (active?.userId === uid && active.state === 'active') {
+      await retire(tx, active, 'revoked', at);
+      audit(tx, actor.user.id, 'device.revoked', active.id, reason, at);
+    }
+    if (pending?.userId === uid && pending.state === 'pending') {
+      await retire(tx, pending, 'rejected', at);
+      audit(tx, actor.user.id, 'device.rejected', pending.id, reason, at);
+    }
+    if (request?.userId === uid && request.status === 'pending') {
+      tx.set(deviceRequestPath(request.id), { ...request, status: 'rejected', decidedAt: at, decisionReason: reason });
+    }
+    tx.set(userPath(uid), {
+      ...user, activeDeviceId: undefined, pendingDeviceId: undefined, deletionRequestedAt: undefined, deletedAt: at,
+    });
+    audit(tx, actor.user.id, 'employee.deleted', uid, '', at);
+    return { ok: true };
   });
 }
 
@@ -171,7 +227,8 @@ export async function revokeDevice(db: Database, actor: Actor, id: string, reaso
   });
 }
 
-export async function saveNetwork(db: Database, actor: Actor, input: z.infer<typeof networkForm>, id: string, source: string | null) {
+export async function saveNetwork(db: Database, actor: Actor, input: z.infer<typeof networkForm>, source: string | null, existingId?: string) {
+  const id = existingId ?? crypto.randomUUID();
   const cidr = input.cidr
     ? normalizeCidr(input.cidr)
     : normalizeCidr(must(source, 'Không nhận được IP từ Cloudflare.'), 64);
@@ -179,6 +236,7 @@ export async function saveNetwork(db: Database, actor: Actor, input: z.infer<typ
     await currentActor(tx, actor, true);
     const networks = await networkPolicy(tx);
     const previous = networks.find(n => n.id === id);
+    if (existingId) must(previous, 'Không tìm thấy mạng làm việc.');
     if (!previous && networks.length >= 100) throw conflict('Đã đạt giới hạn 100 mạng làm việc.');
     if (input.enabled && networks.some(n => n.id !== id && n.cidr === cidr && n.enabled)) throw conflict('Mạng này đã có trong danh sách được phép.');
     const row = { id, name: input.name, cidr, enabled: input.enabled, updatedAt: iso() };
@@ -188,13 +246,34 @@ export async function saveNetwork(db: Database, actor: Actor, input: z.infer<typ
     return { network: row, currentNetwork: matchNetwork(source, [row]) };
   });
 }
-export function saveShift(db: Database, actor: Actor, id: string, input: z.infer<typeof shiftForm>) {
+export function removeNetwork(db: Database, actor: Actor, id: string) {
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
+    const networks = await networkPolicy(tx);
+    const network = must(networks.find(n => n.id === id), 'Không tìm thấy mạng làm việc.');
+    tx.set(NETWORK_PATH, { networks: networks.filter(n => n.id !== id) });
+    audit(tx, actor.user.id, 'network.deleted', id, 'Đã xóa ' + network.name + ' (' + network.cidr + ').');
+    return { ok: true };
+  });
+}
+export function saveShift(db: Database, actor: Actor, input: z.infer<typeof shiftForm>, existingId?: string) {
+  const id = existingId ?? crypto.randomUUID();
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    if (existingId) must(await tx.get<Shift>(shiftPath(id)), 'Không tìm thấy mẫu ca.');
     const row = { ...input, id };
-    tx.set(shiftPath(id), row);
+    tx.set(shiftPath(id), row, !existingId);
     audit(tx, actor.user.id, 'shift.saved', id, input.name);
     return row;
+  });
+}
+export function removeShift(db: Database, actor: Actor, id: string) {
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const shift = must(await tx.get<Shift>(shiftPath(id)), 'Không tìm thấy mẫu ca.');
+    tx.delete(shiftPath(id));
+    audit(tx, actor.user.id, 'shift.deleted', id, shift.name);
+    return { ok: true };
   });
 }
 export function assignShift(db: Database, actor: Actor, input: z.infer<typeof assignmentForm>) {

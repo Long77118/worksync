@@ -10,7 +10,7 @@ import { approved, proof, punch, punchOptions, register, registrationOptions, se
 import { currentActor, audit, datedWork, workState } from './records';
 import { matchNetwork, networkPolicy, sourceIp } from './network';
 import {
-  addEmployee, assignShift, directAdjust, removeAssignment, reviewAdjustment, reviewDevice, revokeDevice,
+  addEmployee, assignShift, directAdjust, removeAssignment, removeEmployee, removeNetwork, removeShift, reviewAdjustment, reviewDevice, revokeDevice,
   saveNetwork, saveSettings, saveShift, securityHistory, snapshot, updateEmployee,
 } from './admin';
 import { cleanup } from './maintenance';
@@ -146,15 +146,18 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
   app.get('/v1/admin/network/test', async c => c.json({ ip: c.var.ip, match: matchNetwork(c.var.ip, await networkPolicy(c.var.db)) }));
   app.post('/v1/admin/employees', async c => c.json(await addEmployee(c.env, c.var.db, c.var.actor, await body(c, employeeForm)), 201));
   app.put('/v1/admin/employees/:id', async c => c.json(await updateEmployee(c.env, c.var.db, c.var.actor, param(c), await body(c, employeeUpdate))));
+  app.delete('/v1/admin/employees/:id', async c => c.json(await removeEmployee(c.env, c.var.db, c.var.actor, param(c))));
   app.post('/v1/admin/device-requests/:id', async c => c.json(await reviewDevice(c.var.db, c.var.actor, param(c), await body(c, decisionForm))));
   app.post('/v1/admin/devices/:id/revoke', async c => {
     const input = await body(c, reasonInput);
     return c.json(await revokeDevice(c.var.db, c.var.actor, param(c), input.reason));
   });
-  app.post('/v1/admin/networks', async c => c.json(await saveNetwork(c.var.db, c.var.actor, await body(c, networkForm), crypto.randomUUID(), c.var.ip), 201));
-  app.put('/v1/admin/networks/:id', async c => c.json(await saveNetwork(c.var.db, c.var.actor, await body(c, networkForm), param(c), c.var.ip)));
-  app.post('/v1/admin/shifts', async c => c.json(await saveShift(c.var.db, c.var.actor, crypto.randomUUID(), await body(c, shiftForm)), 201));
-  app.put('/v1/admin/shifts/:id', async c => c.json(await saveShift(c.var.db, c.var.actor, param(c), await body(c, shiftForm))));
+  app.post('/v1/admin/networks', async c => c.json(await saveNetwork(c.var.db, c.var.actor, await body(c, networkForm), c.var.ip), 201));
+  app.put('/v1/admin/networks/:id', async c => c.json(await saveNetwork(c.var.db, c.var.actor, await body(c, networkForm), c.var.ip, param(c))));
+  app.delete('/v1/admin/networks/:id', async c => c.json(await removeNetwork(c.var.db, c.var.actor, param(c))));
+  app.post('/v1/admin/shifts', async c => c.json(await saveShift(c.var.db, c.var.actor, await body(c, shiftForm)), 201));
+  app.put('/v1/admin/shifts/:id', async c => c.json(await saveShift(c.var.db, c.var.actor, await body(c, shiftForm), param(c))));
+  app.delete('/v1/admin/shifts/:id', async c => c.json(await removeShift(c.var.db, c.var.actor, param(c))));
   app.post('/v1/admin/assignments', async c => c.json(await assignShift(c.var.db, c.var.actor, await body(c, assignmentForm)), 201));
   app.delete('/v1/admin/assignments/:id', async c => c.json(await removeAssignment(c.var.db, c.var.actor, param(c))));
   app.put('/v1/admin/attendance/:id', async c => c.json(await directAdjust(c.var.db, c.var.actor, param(c), await body(c, adjustmentForm))));

@@ -18,10 +18,12 @@ export const auditLabel: Record<string, string> = {
   'device.collision_review': 'có tín hiệu trình duyệt trùng', 'device.approved': 'đã duyệt thiết bị',
   'device.revoked': 'đã thu hồi thiết bị', 'device.rejected': 'đã từ chối thiết bị', 'device.replaced': 'đã thay thế thiết bị',
   'device.request_superseded': 'đã gửi lại yêu cầu thiết bị', 'device.registration_started': 'đã bắt đầu đăng ký thiết bị',
-  'network.updated': 'đã cập nhật mạng làm việc', 'employee.created': 'đã tạo tài khoản',
+  'network.updated': 'đã cập nhật mạng làm việc', 'network.deleted': 'đã xóa mạng làm việc', 'employee.created': 'đã tạo tài khoản',
   'employee.provisioning': 'đang tạo tài khoản', 'employee.updated': 'đã cập nhật nhân viên',
   'employee.enabled': 'đã kích hoạt tài khoản', 'employee.disabled': 'đã vô hiệu hóa tài khoản',
-  'shift.saved': 'đã lưu mẫu ca', 'shift.assigned': 'đã phân ca', 'shift.reassigned': 'đã đổi ca', 'shift.unassigned': 'đã gỡ ca',
+  'employee.deletion_started': 'đã yêu cầu xóa nhân viên', 'employee.deleted': 'đã xóa nhân viên',
+  'shift.saved': 'đã lưu mẫu ca', 'shift.deleted': 'đã xóa mẫu ca',
+  'shift.assigned': 'đã phân ca', 'shift.reassigned': 'đã đổi ca', 'shift.unassigned': 'đã gỡ ca',
   'security.denied': 'bị từ chối thao tác', 'admin.initialized': 'đã khởi tạo quản trị viên',
   'settings.updated': 'đã cập nhật cài đặt', 'attendance.request_approved': 'đã duyệt điều chỉnh', 'attendance.request_rejected': 'đã từ chối điều chỉnh',
 };
@@ -81,6 +83,7 @@ function Chart({ data, date }: { data: AdminSnapshot; date: string }) {
 }
 export function Overview({ snapshot, session, navigate }: { snapshot: AdminSnapshot; session: Session; navigate: (page: string) => void }) {
   const today = workDate(session.now);
+  const staff = snapshot.staff.filter(user => !user.deletedAt);
   const assigned = snapshot.assignments.filter(shift => shift.date === today);
   const byId = new Map(snapshot.attendance.map(row => [row.assignmentId, row]));
   const rows = assigned.flatMap(shift => {
@@ -112,7 +115,7 @@ export function Overview({ snapshot, session, navigate }: { snapshot: AdminSnaps
       </div>
     </section>
     <section className="kpi-grid" aria-label="Chỉ số chấm công hôm nay">
-      <KPI label="Tổng nhân viên" value={snapshot.staff.length} description={snapshot.staff.filter(u => u.enabled).length + ' đang hoạt động'} icon={UsersRound} variant="indigo" />
+      <KPI label="Tổng nhân viên" value={staff.length} description={staff.filter(u => u.enabled).length + ' đang hoạt động'} icon={UsersRound} variant="indigo" />
       <KPI label="Lượt vào ca" value={rows.length} description={closed + ' ca đã chấm ra'} icon={UserCheck} variant="green" />
       <KPI label="Ca chưa chấm vào" value={assigned.length - rows.length} description={assigned.length + ' ca được phân'} icon={UserRoundX} variant="blue" />
       <KPI label="Đi trễ" value={late} description={rows.length - late + ' lượt vào ca đúng giờ'} icon={Timer} variant="amber" />

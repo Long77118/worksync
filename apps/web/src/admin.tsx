@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CalendarDays, Download, ListFilter, Pencil, Plus, Search, ShieldCheck, Wifi, X } from 'lucide-react';
+import { CalendarDays, Download, ListFilter, Pencil, Plus, Search, ShieldCheck, Trash2, Wifi, X } from 'lucide-react';
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, Network, Session, Shift, User,
 } from '../../../packages/types';
@@ -28,6 +28,9 @@ function actionButton(text: string, onClick: () => void) { return <button classN
 function editButton(label: string, onClick: () => void) {
   return <button className="icon-button" type="button" aria-label={label} title={label} onClick={onClick}><Pencil size={16} /></button>;
 }
+function deleteButton(label: string, onClick: () => void) {
+  return <button className="icon-button" type="button" aria-label={label} title={label} onClick={onClick}><Trash2 size={16} /></button>;
+}
 function EditSection({ title, subtitle, action, children }: { title: string; subtitle?: string; action?: React.ReactNode; children: React.ReactNode }) {
   return <section className="card section-card"><div className="card-head"><div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>{action}</div>{children}</section>;
 }
@@ -53,17 +56,28 @@ function EmployeeList({ client, data, open }: Props) {
       }
     },
   });
+  const remove = (u: User) => open({
+    title: 'Xóa nhân viên', submit: 'Xóa nhân viên', danger: true, fields: [],
+    note: 'Xóa ' + u.name + ' khỏi danh sách và thu hồi quyền đăng nhập. Lịch đã phân và lịch sử chấm công vẫn dùng được để đối soát.',
+    run: async () => { await client.call('/admin/employees/' + u.id, 'DELETE'); },
+  });
   const search = query.trim().toLocaleLowerCase('vi');
   const phoneSearch = normalizePhone(search);
-  const filtered = data.staff.filter(u => (phoneSearch !== null && u.phone === phoneSearch)
+  const staff = data.staff.filter(u => !u.deletedAt);
+  const filtered = staff.filter(u => (phoneSearch !== null && u.phone === phoneSearch)
     || [u.name, u.phone, u.email, u.team].join(' ').toLocaleLowerCase('vi').includes(search));
   return <>
     <PageTitle title="Nhân viên" subtitle="Quản lý tài khoản và quyền truy cập của nhân viên."><button className="button primary" onClick={() => change()}><Plus size={17} /> Thêm nhân viên</button></PageTitle>
-    <EditSection title="Danh sách nhân viên" subtitle={data.staff.length + ' tài khoản'}
+    <EditSection title="Danh sách nhân viên" subtitle={staff.length + ' tài khoản'}
       action={<label className="search"><Search size={17} /><input aria-label="Tìm nhân viên" placeholder="Tìm nhân viên" value={query} onChange={e => setQuery(e.target.value)} /></label>}>
       <Table headers={['Họ và tên', 'Tài khoản', 'Trạng thái', 'Ngày tạo', 'Thao tác']} rows={filtered.map((u, i) => ({
-        key: u.id, cells: [<Person user={u} fallback={u.name} index={i} />, u.phone ?? u.email ?? '—', <Badge tone={u.enabled ? 'green' : 'gray'}>{u.enabled ? 'Hoạt động' : 'Vô hiệu hóa'}</Badge>,
-          dd(u.createdAt), editButton('Sửa ' + u.name, () => change(u))],
+        key: u.id, cells: [<Person user={u} fallback={u.name} index={i} />, u.phone ?? u.email ?? '—',
+          <Badge tone={u.deletionRequestedAt ? 'amber' : u.enabled ? 'green' : 'gray'}>
+            {u.deletionRequestedAt ? 'Đang xóa' : u.enabled ? 'Hoạt động' : 'Vô hiệu hóa'}</Badge>,
+          dd(u.createdAt), <div className="inline-actions">
+            {!u.deletionRequestedAt && editButton('Sửa ' + u.name, () => change(u))}
+            {deleteButton('Xóa nhân viên ' + u.name, () => remove(u))}
+          </div>],
       }))} empty="Không tìm thấy nhân viên." />
     </EditSection>
   </>;
@@ -98,6 +112,11 @@ function Networks({ client, data, open, notify, session }: Props) {
       await client.call('/admin/networks' + (network ? '/' + network.id : ''), network ? 'PUT' : 'POST', input);
     },
   });
+  const remove = (network: Network) => open({
+    title: 'Xóa mạng làm việc', submit: 'Xóa mạng', danger: true, fields: [],
+    note: 'Xóa ' + network.name + ' (' + network.cidr + ') khỏi danh sách mạng được phép chấm công.',
+    run: async () => { await client.call('/admin/networks/' + network.id, 'DELETE'); },
+  });
   async function test() {
     try {
       const result = await client.call<{ ip: string | null; match: Network | null }>('/admin/network/test');
@@ -112,7 +131,10 @@ function Networks({ client, data, open, notify, session }: Props) {
     </section>
     <EditSection title="Danh sách mạng"><Table headers={['Tên mạng', 'IP / CIDR', 'Trạng thái', 'Cập nhật', 'Thao tác']} rows={data.networks.map(n => ({
       key: n.id, cells: [<b>{n.name}</b>, <code>{n.cidr}</code>, <Badge tone={n.enabled ? 'green' : 'gray'}>{n.enabled ? 'Đang bật' : 'Đã tắt'}</Badge>,
-        dd(n.updatedAt), editButton('Sửa mạng ' + n.name, () => change(n))],
+        dd(n.updatedAt), <div className="inline-actions">
+          {editButton('Sửa mạng ' + n.name, () => change(n))}
+          {deleteButton('Xóa mạng ' + n.name, () => remove(n))}
+        </div>],
     }))} /></EditSection>
     <EditSection title="Lịch sử thay đổi mạng"><Table headers={['Thời gian', 'Người thao tác', 'Thay đổi']} rows={(data.networkHistory ?? data.audits.filter(a => a.action.startsWith('network'))).map(a => ({
       key: a.id, cells: [dd(a.at) + ' ' + hm(a.at), personName(data.staff, a.actor), a.detail || 'Cập nhật cấu hình'],
@@ -131,6 +153,11 @@ function Shifts({ client, data, open, session, range, setRange }: Props) {
     run: async form => { await client.call('/admin/shifts' + (shift ? '/' + shift.id : ''), shift ? 'PUT' : 'POST', {
       name: asText(form, 'name'), start: asText(form, 'start'), end: asText(form, 'end'), graceMinutes: Number(asText(form, 'grace')),
     }); },
+  });
+  const removeTemplate = (shift: Shift) => open({
+    title: 'Xóa mẫu ca', submit: 'Xóa mẫu ca', danger: true, fields: [],
+    note: 'Xóa mẫu ' + shift.name + ' khỏi danh sách mẫu. Các ca đã phân vẫn giữ tên, giờ và dung sai đã lưu.',
+    run: async () => { await client.call('/admin/shifts/' + shift.id, 'DELETE'); },
   });
   const assign = (a?: Assignment) => open({
     title: a ? 'Cập nhật phân ca' : 'Phân ca cho nhân viên',
@@ -161,7 +188,11 @@ function Shifts({ client, data, open, session, range, setRange }: Props) {
     <PageTitle title="Ca làm việc" subtitle="Thiết lập mẫu ca và phân lịch cho nhân viên."><button className="button primary" onClick={() => assign()}><CalendarDays size={17} /> Phân ca</button></PageTitle>
     <EditSection title="Mẫu ca làm việc" action={<button className="button" onClick={() => change()}><Plus size={17} /> Tạo mẫu ca</button>}>
       <Table headers={['Tên ca', 'Bắt đầu', 'Kết thúc', 'Dung sai', 'Thao tác']} rows={data.shifts.map(s => ({
-        key: s.id, cells: [<b>{s.name}</b>, s.start, s.end + (s.end < s.start ? ' · hôm sau' : ''), s.graceMinutes + ' phút', editButton('Sửa ' + s.name, () => change(s))],
+        key: s.id, cells: [<b>{s.name}</b>, s.start, s.end + (s.end < s.start ? ' · hôm sau' : ''), s.graceMinutes + ' phút',
+          <div className="inline-actions">
+            {editButton('Sửa ' + s.name, () => change(s))}
+            {deleteButton('Xóa mẫu ca ' + s.name, () => removeTemplate(s))}
+          </div>],
       }))} />
     </EditSection>
     <EditSection title="Lịch đã phân" action={<input type="date" aria-label="Ngày làm việc" value={date} onChange={event => selectDate(event.target.value)} />}>

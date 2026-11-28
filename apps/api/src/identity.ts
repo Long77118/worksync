@@ -32,7 +32,9 @@ export async function changeAccount(env: Env, uid: string, disabled: boolean, va
 }
 export interface Actor { user: User; authTime: number }
 export function checkActor(user: User | null, actor: Actor, admin = false): User {
-  if (!user?.enabled || user.provisioning) throw denied('Tài khoản đang bị vô hiệu hóa hoặc chưa được cấp quyền.');
+  if (!user?.enabled || user.provisioning || user.deletionRequestedAt || user.deletedAt) {
+    throw denied('Tài khoản đang bị vô hiệu hóa hoặc chưa được cấp quyền.');
+  }
   if ((user.validAfter ?? 0) > actor.authTime) throw new AppError(401, 'SIGN_IN', 'Vui lòng đăng nhập lại.');
   if (admin && user.role !== 'admin') throw denied('Thao tác này cần quyền quản trị.');
   if (!admin && user.role !== actor.user.role) throw denied('Quyền tài khoản đã thay đổi.');

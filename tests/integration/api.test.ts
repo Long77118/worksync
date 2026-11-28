@@ -1,17 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../apps/api/src/index';
-import { checkActor, createAccount, lookupAccount } from '../../apps/api/src/identity';
+import { changeAccount, checkActor, createAccount, lookupAccount } from '../../apps/api/src/identity';
 import { AppError } from '../../apps/api/src/http';
 import { digest, hmac, verifyFirebase } from '../../apps/api/src/crypto';
 import type { Device, Credential, Env } from '../../apps/api/src/models';
 import type { Database, Query, Transaction } from '../../apps/api/src/store';
-import { assignmentFor, assignmentKey, dayOffset, instant } from '../../packages/shared/attendance';
+import { assignmentFor, assignmentKey, calculate, dayOffset, instant } from '../../packages/shared/attendance';
 import { employeeAuthEmail } from '../../packages/shared/accounts';
 import type { Action, Attendance, Shift, User } from '../../packages/types';
 
 vi.mock('../../apps/api/src/identity', async importOriginal => {
   const identity = await importOriginal<typeof import('../../apps/api/src/identity')>();
-  return { ...identity, createAccount: vi.fn<typeof identity.createAccount>(), lookupAccount: vi.fn<typeof identity.lookupAccount>() };
+  return { ...identity, changeAccount: vi.fn<typeof identity.changeAccount>(), createAccount: vi.fn<typeof identity.createAccount>(),
+    lookupAccount: vi.fn<typeof identity.lookupAccount>() };
 });
 
 vi.mock('@simplewebauthn/server', async importOriginal => {
@@ -77,6 +78,7 @@ let app: ReturnType<typeof createApp>;
 
 beforeEach(async () => {
   vi.setSystemTime(new Date(now));
+  vi.mocked(changeAccount).mockReset().mockResolvedValue(undefined);
   vi.mocked(createAccount).mockReset().mockResolvedValue(undefined);
   vi.mocked(lookupAccount).mockReset().mockResolvedValue(null);
   db = new MemoryDb();
@@ -181,6 +183,73 @@ describe('Cấp tài khoản nhân viên bằng số điện thoại', () => {
     const response = await api('/device/register/options', { data: { label: 'Điện thoại mới', reason: 'Đổi thiết bị làm việc.', fingerprint } });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ options: { user: { name: '+84912345678' } } });
+  });
+});
+describe('Xóa dữ liệu quản trị', () => {
+  const remove = (path: string) => api('/admin/' + path, { as: 'adm', method: 'DELETE' });
+  const snapshotPath = '/admin/snapshot?from=' + day + '&to=' + day;
+  it('chỉ quản trị viên được xóa và tài khoản quản trị không thể bị xóa qua luồng nhân viên', async () => {
+    for (const path of ['employees/emp', 'networks/office', 'shifts/day']) {
+      expect((await api('/admin/' + path, { method: 'DELETE' })).status).toBe(403);
+    }
+    expect((await remove('employees/adm')).status).toBe(409);
+    expect(changeAccount).not.toHaveBeenCalled();
+  });
+  it('ẩn nhân viên, khóa đăng nhập và thiết bị, đồng thời giữ lịch sử', async () => {
+    vi.mocked(lookupAccount).mockResolvedValue({ localId: employee.id });
+    db.data.set('attendance/' + assignment.id, calculate(assignment, assignment.startsAt, null));
+    db.data.set('users/emp', { ...employee, pendingDeviceId: 'pending' });
+    const device = await db.get<Device>('devices/dev');
+    db.data.set('devices/pending', { ...device, id: 'pending', state: 'pending', credentialKey: 'pending-credential' });
+    db.data.set('webauthnCredentials/pending-credential', { id: 'pending-credential' });
+    db.data.set('deviceRequests/pending', { id: 'pending', deviceId: 'pending', userId: 'emp', status: 'pending' });
+    expect((await remove('employees/emp')).status).toBe(200);
+    expect(changeAccount).toHaveBeenCalledExactlyOnceWith(env, employee.id, true, Math.floor(Date.parse(now) / 1000) + 1);
+    expect(await db.get('users/emp')).toMatchObject({ enabled: false, deletedAt: now, activeDeviceId: undefined, pendingDeviceId: undefined });
+    expect(await db.get('devices/dev')).toMatchObject({ state: 'revoked', secretHash: '' });
+    expect(await db.get('devices/pending')).toMatchObject({ state: 'rejected', secretHash: '' });
+    expect(await db.query('webauthnCredentials')).toHaveLength(0);
+    expect(await db.get('deviceRequests/pending')).toMatchObject({ status: 'rejected', decidedAt: now });
+    expect((await api('/session')).status).toBe(403);
+    const snapshot = await api(snapshotPath, { as: 'adm' });
+    expect(await snapshot.json()).toMatchObject({
+      staff: [{ id: 'emp', deletedAt: now, name: employee.name }],
+      assignments: [{ id: assignment.id }], attendance: [{ id: assignment.id }],
+      audits: expect.arrayContaining([expect.objectContaining({ action: 'employee.deleted', target: employee.id })]),
+    });
+    expect((await remove('employees/emp')).status).toBe(200);
+    expect(changeAccount).toHaveBeenCalledTimes(1);
+  });
+  it('thử lại được khi Firebase lỗi và chặn bật tài khoản trong lúc xóa', async () => {
+    vi.mocked(lookupAccount).mockResolvedValue({ localId: employee.id });
+    vi.mocked(changeAccount).mockRejectedValueOnce(new Error('Firebase unavailable'));
+    expect((await remove('employees/emp')).status).toBe(503);
+    expect(await db.get('users/emp')).toMatchObject({ enabled: false, deletionRequestedAt: now });
+    const edit = { as: 'adm', method: 'PUT', data: { name: employee.name, team: employee.team, enabled: true } } as const;
+    expect((await api('/admin/employees/emp', edit)).status).toBe(409);
+    expect((await remove('employees/emp')).status).toBe(200);
+    expect((await api('/admin/employees/emp', edit)).status).toBe(409);
+    expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'employee.deleted' }] })).toHaveLength(1);
+  });
+  it('gỡ mạng khỏi danh sách chấm công và giữ lịch sử xóa', async () => {
+    expect((await remove('networks/office')).status).toBe(200);
+    expect(await (await api('/session')).json()).toMatchObject({ networkAllowed: false });
+    expect((await api('/admin/networks/office', { as: 'adm', method: 'PUT',
+      data: { name: 'Văn phòng', cidr: '203.0.113.0/24', enabled: true } })).status).toBe(404);
+    expect(await (await api(snapshotPath, { as: 'adm' })).json()).toMatchObject({
+      networks: [], networkHistory: [{ action: 'network.deleted', target: 'office' }],
+    });
+  });
+  it('xóa mẫu ca và giữ ảnh chụp của ca đã phân', async () => {
+    const template = { name: 'Ca ngày', start: '08:00', end: '17:00', graceMinutes: 5 };
+    db.data.set('shifts/day', { ...template, id: 'day' });
+    expect((await remove('shifts/day')).status).toBe(200);
+    expect((await api('/admin/shifts/day', { as: 'adm', method: 'PUT', data: template })).status).toBe(404);
+    expect((await api('/admin/assignments', { as: 'adm',
+      data: { userId: 'emp', date: dayOffset(day, 1), shiftId: 'day' } })).status).toBe(404);
+    expect(await (await api('/employee/home')).json()).toMatchObject({ assignments: [assignment], action: 'in' });
+    expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'shift.deleted' }] }))
+      .toMatchObject([{ target: 'day' }]);
   });
 });
 describe('Đăng ký IP hiện tại', () => {

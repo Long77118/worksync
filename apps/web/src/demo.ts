@@ -109,7 +109,7 @@ export function demoClient(): Client {
   let signed = true;
   const watchers = new Set<(value: boolean) => void>();
   const emit = () => { for (const cb of watchers) cb(signed); };
-  const employee = () => data.staff[0];
+  const employee = () => data.staff.find(u => u.enabled && !u.deletedAt) ?? data.staff[0];
   const user = () => role === 'admin' ? admin : employee();
   const save = () => { try { sessionStorage.setItem('ws:demo:v1', JSON.stringify(data)); } catch { /* Keep this tab usable. */ } };
   const addAudit = (action: string, target: string, detail = '') => {
@@ -125,7 +125,7 @@ export function demoClient(): Client {
     return { assignments, records, ...chooseAction(assignments, records, time) };
   };
   const network = () => data.networks.find(n => n.enabled && (n.cidr === data.sourceIp || n.cidr === data.sourceIp + '/32')) ?? null;
-  const access = () => data.devices.find(d => d.userId === user().id && d.state === 'active');
+  const access = () => user().enabled ? data.devices.find(d => d.userId === user().id && d.state === 'active') : undefined;
   const adjustmentShift = (uid: string, assignmentId: string, input: Pick<Attendance, 'checkIn' | 'checkOut'>) => {
     const shift = data.assignments.find(x => x.id === assignmentId && x.userId === uid);
     if (!shift || !requestedTimesFit(shift, input.checkIn, input.checkOut, now())) throw new UIError('Không có ca phù hợp với thời gian yêu cầu.');
@@ -148,6 +148,7 @@ export function demoClient(): Client {
         networkName: network()?.name ?? null, workplaceName: data.settings.workplaceName };
       return session as T;
     }
+    if (role === 'employee' && !user().enabled) throw new UIError('Tài khoản đang bị vô hiệu hóa.');
     const inRange = (date: string) => date >= (path.searchParams.get('from') ?? '') && date <= (path.searchParams.get('to') ?? '9999');
     const attendanceInRange = (uid?: string) => {
       const scope = (row: { userId: string }) => !uid || row.userId === uid;
@@ -177,12 +178,35 @@ export function demoClient(): Client {
     if (role !== 'admin' || scope !== 'admin') throw new UIError('Cần quyền quản trị.');
     if (collection === 'snapshot') {
       const { records, assignments } = attendanceInRange();
-      return structuredClone({ ...data, attendance: records, assignments }) as T;
+      const staff = data.staff.map(u => u.deletedAt ? { ...u, phone: undefined, email: undefined } : u);
+      return structuredClone({ ...data, staff, attendance: records, assignments }) as T;
     }
     if (collection === 'audit') return data.audits.filter(row => inRange(workDate(row.at))) as T;
     if (collection === 'network' && id === 'test') return { ip: data.sourceIp, match: network() } as T;
     if (collection === 'employees') {
-      if (id) Object.assign(data.staff.find(x => x.id === id) ?? {}, input);
+      if (id) {
+        const target = data.staff.find(x => x.id === id);
+        if (!target) throw new UIError('Không tìm thấy nhân viên.');
+        if (method === 'DELETE') {
+          if (target.deletedAt) return { ok: true } as T;
+          const at = now();
+          target.enabled = false;
+          target.deletedAt = at;
+          for (const device of data.devices.filter(d => d.userId === id)) {
+            if (device.state === 'active') device.state = 'revoked';
+            else if (device.state === 'pending') device.state = 'rejected';
+          }
+          for (const request of data.deviceRequests.filter(r => r.userId === id && r.status === 'pending')) {
+            request.status = 'rejected';
+            request.decidedAt = at;
+            request.decisionReason = 'Đã xóa tài khoản nhân viên.';
+          }
+          addAudit('employee.deleted', id);
+          return { ok: true } as T;
+        }
+        if (target.deletedAt) throw new UIError('Không thể chỉnh sửa tài khoản này tại đây.');
+        Object.assign(target, input);
+      }
       else {
         const parsed = employeeForm.safeParse(input);
         if (!parsed.success) throw new UIError('Kiểm tra số điện thoại và nhập mật khẩu tối thiểu 7 ký tự.');
@@ -205,9 +229,23 @@ export function demoClient(): Client {
       request.decisionReason = String(input.reason);
       request.decidedAt = now();
     } else if (collection === 'networks') {
+      const existing = id ? data.networks.find(n => n.id === id) : undefined;
+      if (id && !existing) throw new UIError('Không tìm thấy mạng làm việc.');
+      if (method === 'DELETE' && existing) {
+        data.networks = data.networks.filter(n => n.id !== existing.id);
+        addAudit('network.deleted', existing.id, 'Đã xóa ' + existing.name + ' (' + existing.cidr + ').');
+        return { ok: true } as T;
+      }
       const row = { ...input, cidr: String(input.cidr || data.sourceIp + '/32'), id: id ?? createId(), updatedAt: now() } as Network;
       data.networks = [...data.networks.filter(x => x.id !== row.id), row];
     } else if (collection === 'shifts') {
+      const existing = id ? data.shifts.find(s => s.id === id) : undefined;
+      if (id && !existing) throw new UIError('Không tìm thấy mẫu ca.');
+      if (method === 'DELETE' && existing) {
+        data.shifts = data.shifts.filter(s => s.id !== existing.id);
+        addAudit('shift.deleted', existing.id, existing.name);
+        return { ok: true } as T;
+      }
       const row = { ...input, id: id ?? createId() } as unknown as Shift;
       if (row.start === row.end) throw new UIError('Giờ vào và ra ca phải khác nhau.');
       data.shifts = [...data.shifts.filter(x => x.id !== row.id), row];
@@ -256,6 +294,7 @@ export function demoClient(): Client {
     switchRole: next => { role = next; signed = true; emit(); },
     call,
     prepareEnrollment: async (label, reason) => async () => {
+      if (!employee().enabled) throw new UIError('Tài khoản đang bị vô hiệu hóa.');
       const current = data.devices.find(d => d.userId === employee().id && d.state === 'pending');
       if (current) { current.state = 'rejected'; const old = data.deviceRequests.find(r => r.deviceId === current.id); if (old) old.status = 'rejected'; }
       const id = createId();
