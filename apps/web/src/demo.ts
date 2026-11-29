@@ -178,6 +178,12 @@ export function demoClient(): Client {
     return { assignments, records, ...chooseAction(assignments, records, time) };
   };
   const network = () => matchNetwork(data.sourceIp, data.networks);
+  function networkPage(): NetworkPageData {
+    const networkHistory = data.audits.filter(row => row.action === 'network.updated' || row.action === 'network.deleted').slice(0, 100);
+    const actorIds = new Set(networkHistory.map(row => row.actor));
+    const actors = [admin, ...data.staff].filter(actor => actorIds.has(actor.id)).map(({ id, name }) => ({ id, name }));
+    return structuredClone({ networks: data.networks, sourceIp: data.sourceIp, networkHistory, actors });
+  }
   const access = () => user().enabled ? data.devices.find(d => d.userId === user().id && d.state === 'active') : undefined;
   const adjustmentShift = (uid: string, assignmentId: string, input: Pick<Attendance, 'checkIn' | 'checkOut'>) => {
     const shift = data.assignments.find(x => x.id === assignmentId && x.userId === uid);
@@ -220,7 +226,7 @@ export function demoClient(): Client {
         deviceAccess, networkAllowed: Boolean(currentNetwork),
         networkName: currentNetwork?.name ?? null, workplaceName: data.settings.workplaceName,
         sourceIp: deviceAccess ? data.sourceIp : null };
-      return session as T;
+      return (role === 'admin' && path.searchParams.get('view') === 'networks' ? { ...session, networkPage: networkPage() } : session) as T;
     }
     if (role === 'employee' && !user().enabled) throw new UIError('Tài khoản đang bị vô hiệu hóa.');
     if (/^\/(?:admin\/|employee\/)?notifications(?:\/|$)/.test(path.pathname)) {
@@ -394,13 +400,7 @@ export function demoClient(): Client {
       request.decisionReason = String(input.reason);
       request.decidedAt = now();
     } else if (collection === 'networks') {
-      if (method === 'GET' && !id) {
-        const networkHistory = data.audits.filter(row => row.action === 'network.updated' || row.action === 'network.deleted').slice(0, 100);
-        const actorIds = new Set(networkHistory.map(row => row.actor));
-        const actors = [admin, ...data.staff].filter(actor => actorIds.has(actor.id)).map(({ id, name }) => ({ id, name }));
-        const result: NetworkPageData = { networks: data.networks, sourceIp: data.sourceIp, networkHistory, actors };
-        return structuredClone(result) as T;
-      }
+      if (method === 'GET' && !id) return networkPage() as T;
       const existing = id ? data.networks.find(n => n.id === id) : undefined;
       if (id && !existing) throw new UIError('Không tìm thấy mạng làm việc.');
       const updatedAt = new Date(Math.max(Date.parse(now()), (Date.parse(existing?.updatedAt ?? '') || 0) + 1)).toISOString();

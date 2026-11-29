@@ -427,6 +427,20 @@ describe('Cập nhật IP cho mạng đã đăng ký', () => {
   const update = (expectedCidr: string, expectedUpdatedAt = now) =>
     api(endpoint, { as: 'adm', method: 'PUT', data: { expectedCidr, expectedUpdatedAt } });
 
+  it('tải phiên và dữ liệu mạng trong một yêu cầu, chỉ đọc chính sách mạng một lần', async () => {
+    const get = vi.spyOn(db, 'get');
+    const response = await api('/session?view=networks', { as: 'adm' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      user: { role: 'admin' }, networkAllowed: true, networkPage: {
+        networks: [{ id: 'office' }], sourceIp: env.DEV_SOURCE_IP, networkHistory: [], actors: [],
+      },
+    });
+    expect(get.mock.calls.filter(([path]) => path === 'networkPolicies/workplace')).toHaveLength(1);
+    expect(await (await api('/session?view=networks')).json()).not.toHaveProperty('networkPage');
+    expect(await (await api('/session', { as: 'adm' })).json()).not.toHaveProperty('networkPage');
+  });
+
   it('thay IPv4 trên cùng mục, giữ thứ tự và chỉ tải dữ liệu mạng khi mở trang', async () => {
     db.data.set('networkPolicies/workplace', { networks: [
       { id: 'office', name: 'Văn phòng', cidr: '203.0.113.0/24', enabled: true, updatedAt: now },

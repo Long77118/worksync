@@ -1,21 +1,34 @@
-import { StrictMode, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { lazy, StrictMode, Suspense, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ArrowLeftRight, ArrowRight, Bell, CalendarClock, CheckCheck, ChevronDown, ClipboardCheck, ClipboardList, Clock3, History, House,
   LayoutDashboard, LogOut, Menu, Moon, RefreshCw, Settings, ShieldCheck, Smartphone, Sun, UserRound, UsersRound, Wifi, X, type LucideIcon,
 } from 'lucide-react';
-import { MotionConfig } from 'motion/react';
 import '@fontsource/be-vietnam-pro/400.css';
 import '@fontsource/be-vietnam-pro/500.css';
 import '@fontsource/be-vietnam-pro/600.css';
 import '@fontsource/be-vietnam-pro/700.css';
 import './style.css';
-import './employee.css';
 import { errorText, loadClient, type Client, UIError } from './client';
-import { AdminPage, Networks, adminTitle } from './admin';
-import { EmployeePage, employeeTitle } from './employee';
 import { Avatar, Brand, Loading, Modal, Notice, queryDays, rangeFor, Toast, type ModalContent } from './ui';
 import type { AdminSnapshot, EmployeeHome, NetworkPageData, Session } from '../../../packages/types';
+
+const loadAdminPage = () => import('./admin');
+const loadNetworks = () => import('./networks');
+function PageLoadError() {
+  return <Notice>Không thể tải màn hình này. <button className="link-button" onClick={() => location.reload()}>Tải lại WorkSync</button></Notice>;
+}
+function lazyPage<Props>(load: () => Promise<(props: Props) => ReactNode>) {
+  return lazy<(props: Props) => ReactNode>(async () => ({ default: await load().catch(() => PageLoadError) }));
+}
+const AdminPage = lazyPage(async () => (await loadAdminPage()).AdminPage);
+const Networks = lazyPage(async () => (await loadNetworks()).Networks);
+const EmployeePage = lazyPage(async () => (await import('./employee')).EmployeePage);
+const adminTitle: Record<string, string> = {
+  overview: 'Tổng quan', employees: 'Nhân viên', attendance: 'Chấm công', devices: 'Thiết bị', networks: 'Mạng làm việc',
+  shifts: 'Ca làm việc', timesheet: 'Bảng công', approvals: 'Yêu cầu phê duyệt', notifications: 'Thông báo', audit: 'Nhật ký bảo mật', settings: 'Cài đặt',
+};
+const employeeTitle: Record<string, string> = { home: 'Chấm công', history: 'Lịch sử', leave: 'Xin nghỉ', myDevice: 'Thiết bị', profile: 'Hồ sơ' };
 
 type Nav = { title: string; links: [string, LucideIcon][] };
 const adminNav: Nav[] = [
@@ -80,6 +93,7 @@ function App() {
   const [session, setSession] = useState<Session>();
   const [data, setData] = useState<AdminSnapshot>();
   const [networkData, setNetworkData] = useState<NetworkPageData>();
+  const initialNetworkData = useRef(false);
   const [home, setHome] = useState<EmployeeHome | null>(null);
   const [range, setRange] = useState<{ from: string; to: string }>();
   const [page, setPage] = useState(() => location.hash.slice(1));
@@ -136,6 +150,7 @@ function App() {
     return () => { alive = false; };
   }, []);
   useEffect(() => client?.watch(value => {
+    initialNetworkData.current = false;
     setSigned(value); setSession(undefined); setHome(null); setData(undefined); setNetworkData(undefined); setRange(undefined);
     setError(''); setAccount(false); setModal(undefined); reloadSession();
   }), [client, reloadSession]);
@@ -163,8 +178,15 @@ function App() {
     if (!signed || !client) { setSessionLoading(false); return; }
     let alive = true;
     setSessionLoading(true);
-    void client.call<Session>('/session').then(current => {
-      if (alive) { setSession(current); setError(''); }
+    const networks = location.hash === '#networks';
+    if (networks) void loadNetworks().catch(() => {});
+    void client.call<Session & { networkPage?: NetworkPageData }>(networks ? '/session?view=networks' : '/session').then(({ networkPage, ...current }) => {
+      if (!alive) return;
+      if (networkPage && location.hash === '#networks') {
+        initialNetworkData.current = true;
+        setNetworkData(networkPage);
+      }
+      setSession(current); setError('');
     }).catch(e => {
       if (alive) handleLoadError(e);
     }).finally(() => {
@@ -174,15 +196,20 @@ function App() {
   }, [sessionVersion, client, signed, handleLoadError]);
   useEffect(() => {
     if (!session || !client) { setPageLoading(false); return; }
+    const preloaded = initialNetworkData.current;
+    initialNetworkData.current = false;
+    if (isNetworkPage && preloaded) { setPageLoading(false); return; }
     let alive = true;
     setPageLoading(true);
     setError('');
     void (async () => {
       try {
         if (isNetworkPage) {
+          void loadNetworks().catch(() => {});
           const result = await client.call<NetworkPageData>('/admin/networks');
           if (alive) setNetworkData(result);
         } else if (session.user.role === 'admin') {
+          void loadAdminPage().catch(() => {});
           const result = await client.call<AdminSnapshot>('/admin/snapshot?' + queryDays(dataRange ?? rangeFor(session.now)));
           if (alive) setData(result);
         } else if (session.deviceAccess) {
@@ -231,8 +258,7 @@ function App() {
         <Icon size={18} strokeWidth={1.9} /><span>{adminTitle[key]}</span>{key === 'approvals' && pending > 0 && <span className="nav-count">{pending}</span>}
       </button>)}</div>)}</nav>
   </>;
-  return <MotionConfig reducedMotion="user">
-    <div className={'app ' + (admin ? 'app-admin' : 'app-employee')}>
+  return <div className={'app ' + (admin ? 'app-admin' : 'app-employee')}>
       <a className="skip-main" href="#main" onClick={event => { event.preventDefault(); document.getElementById('main')?.focus(); }}>Đến nội dung chính</a>
       {admin && <><aside className="sidebar">{adminNavigation()}</aside>
         <dialog className="mobile-drawer" id="admin-menu" ref={drawerDialog} aria-label="Menu quản trị"
@@ -264,12 +290,14 @@ function App() {
           {!online && admin && <Notice>Mất Internet. Dữ liệu hiển thị là lần tải gần nhất.</Notice>}
           {error && <Notice>{error} <button className="link-button" onClick={refresh}>Thử lại</button></Notice>}
           <div key={active} className="page-stack">
+            <Suspense fallback={<Loading />}>
             {isNetworkPage ? networkData ? <Networks client={client} data={networkData} open={setModal} notify={notify} /> : !error && <Loading />
               : admin && active !== 'profile' ? data ? <AdminPage page={active} client={client} data={data}
               session={data.generatedAt ? { ...session, now: data.generatedAt } : session} refresh={refresh}
               navigate={navigate} open={setModal} notify={notify} range={range ?? rangeFor(session.now)} setRange={setRange} loading={loading} /> : !error && <Loading />
               : <EmployeePage page={active} client={client} session={session} home={home} online={online} navigate={navigate} refresh={refresh} refreshing={loading}
                 open={setModal} notify={notify} theme={theme} setTheme={setTheme} />}
+            </Suspense>
           </div>
         </main>
         {!admin && !restricted && <nav className="bottom-nav" aria-label="Điều hướng nhân viên">
@@ -280,8 +308,7 @@ function App() {
       {modal && <Modal key={modal.title} content={modal} close={() => setModal(undefined)}
         done={() => { setModal(undefined); notify(modal.success ?? (modal.prepare ? 'Đã gửi yêu cầu duyệt thiết bị.' : 'Đã lưu thay đổi.')); refresh(); }} />}
       {toast && <Toast message={toast.message} danger={toast.error} close={closeToast} />}
-    </div>
-  </MotionConfig>;
+    </div>;
 }
 const root = document.getElementById('root');
 if (root) createRoot(root).render(<StrictMode><App /></StrictMode>);

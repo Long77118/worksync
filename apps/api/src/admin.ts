@@ -34,8 +34,8 @@ async function networkHistory(db: Database) {
   return [...updates, ...deletions].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100);
 }
 
-export async function networkPage(db: Database, sourceIp: string | null): Promise<NetworkPageData> {
-  const [networks, history] = await Promise.all([networkPolicy(db), networkHistory(db)]);
+export async function networkPage(db: Database, sourceIp: string | null, policy = networkPolicy(db)): Promise<NetworkPageData> {
+  const [networks, history] = await Promise.all([policy, networkHistory(db)]);
   const ids = [...new Set(history.map(row => row.actor))];
   const users = ids.length ? await db.getMany<User>(ids.map(userPath)) : [];
   return { networks, sourceIp, networkHistory: history, actors: users.flatMap(user => user ? [{ id: user.id, name: user.name }] : []) };

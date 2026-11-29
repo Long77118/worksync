@@ -6,17 +6,17 @@ import '@fontsource/nunito/latin-800.css';
 import '@fontsource/nunito/vietnamese-600.css';
 import '@fontsource/nunito/vietnamese-700.css';
 import '@fontsource/nunito/vietnamese-800.css';
+import './employee.css';
 import type { Assignment, Attendance, AttendanceRequest, EmployeeHome, LeaveRequest, Session } from '../../../packages/types';
 import { employeePasswordMin, passwordMax } from '../../../packages/shared/accounts';
 import { checkInOpens, dayOffset, duration, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
 import { errorText, type Client, UIError } from './client';
-import { adjustmentFields, adjustmentInput } from './admin';
+import { adjustmentFields, adjustmentInput } from './adjustment-form';
 import { CompletedWorkNotification, NotificationControls } from './notifications';
 import { attendanceView, employeeShiftStatus } from './attendance-view';
 import { Status, statusFor } from './overview';
 import { asText, Avatar, Badge, dd, Empty, hm, Loading, longDate, Mascot, type ModalContent, Notice, PageTitle, queryDays, shiftLabel, Table } from './ui';
 
-export const employeeTitle: Record<string, string> = { home: 'Chấm công', history: 'Lịch sử', leave: 'Xin nghỉ', myDevice: 'Thiết bị', profile: 'Hồ sơ' };
 interface Props {
   page: string; client: Client; session: Session; home: EmployeeHome | null; online: boolean;
   refresh(): void; refreshing: boolean; navigate(page: string): void; open(content: ModalContent): void; notify(message: string, error?: boolean): void;

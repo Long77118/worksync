@@ -1,43 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
-import { CalendarDays, ChevronLeft, ChevronRight, Download, Pencil, Plus, Search, ShieldCheck, Trash2, Wifi, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CalendarDays, ChevronLeft, ChevronRight, Download, Pencil, Plus, Search, ShieldCheck, Trash2, X } from 'lucide-react';
 import type {
-  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, LeaveRequest, Network, NetworkIpPreview, NetworkPageData, PasswordResetResult, Session, Shift, User,
+  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, LeaveRequest, PasswordResetResult, Session, Shift, User,
 } from '../../../packages/types';
 import { employeePasswordMin, normalizePhone, passwordMax } from '../../../packages/shared/accounts';
 import { adjustmentBaseVersion, assignmentSlots, dayOffset, duration, monthDates, workDate } from '../../../packages/shared/attendance';
-import { canonicalCidr, matchNetwork } from '../../../packages/shared/network';
+import { actionButton, deleteButton, EditSection, editButton, textField } from './admin-controls';
+import { adjustmentFields, adjustmentInput, asDateTime, reasonField } from './adjustment-form';
 import type { Client } from './client';
 import { errorText, UIError } from './client';
-import { saveWorkbook, timesheetRows, workbook } from './excel';
 import { MonthlyTimesheetExport } from './monthly-timesheet';
 import { AdminNotifications } from './notifications';
 import { RotationSettings } from './rotations';
 import { auditLabel, Overview, Person, personName, Status, statusFor, statusLabel } from './overview';
-import { asText, Badge, dd, hm, localTime, type ModalContent, type Field, Notice, PageTitle, queryDays, shiftLabel, Table } from './ui';
+import { asText, Badge, dd, hm, type ModalContent, Notice, PageTitle, queryDays, shiftLabel, Table } from './ui';
 
-export const adminTitle: Record<string, string> = {
-  overview: 'Tổng quan', employees: 'Nhân viên', attendance: 'Chấm công', devices: 'Thiết bị', networks: 'Mạng làm việc',
-  shifts: 'Ca làm việc', timesheet: 'Bảng công', approvals: 'Yêu cầu phê duyệt', notifications: 'Thông báo', audit: 'Nhật ký bảo mật', settings: 'Cài đặt',
-};
 interface Props {
   page: string; client: Client; data: AdminSnapshot; session: Session; navigate(page: string): void;
   open(content: ModalContent): void; notify(message: string, error?: boolean): void;
   range: { from: string; to: string }; setRange(range: { from: string; to: string }): void; loading: boolean; refresh(): void;
 }
-const reasonField: Field = { name: 'reason', label: 'Lý do', type: 'textarea', minLength: 5, placeholder: 'Nhập lý do để lưu vào nhật ký' };
 const employeeOptions = (staff: User[]) => staff.map(u => ({ value: u.id, label: u.name }));
 const employeeId = (value: FormData) => asText(value, 'userId');
-const textField = (name: string, label: string, value?: string): Field => ({ name, label, value, maxLength: 100 });
-function actionButton(text: string, onClick: () => void) { return <button className="button button-sm" onClick={onClick}>{text}</button>; }
-function editButton(label: string, onClick: () => void) {
-  return <button className="icon-button" type="button" aria-label={label} title={label} onClick={onClick}><Pencil size={16} /></button>;
-}
-function deleteButton(label: string, onClick: () => void) {
-  return <button className="icon-button" type="button" aria-label={label} title={label} onClick={onClick}><Trash2 size={16} /></button>;
-}
-function EditSection({ title, subtitle, action, children }: { title: string; subtitle?: string; action?: React.ReactNode; children: React.ReactNode }) {
-  return <section className="card section-card"><div className="card-head"><div><h2>{title}</h2>{subtitle && <p>{subtitle}</p>}</div>{action}</div>{children}</section>;
-}
 function EmployeeList({ client, data, open }: Props) {
   const [query, setQuery] = useState('');
   const change = (u?: User) => open({
@@ -128,98 +112,6 @@ function DeviceList({ client, data, open, navigate }: Props) {
           d.state === 'active' ? actionButton('Thu hồi', () => revoke(d)) : d.state === 'pending' ? actionButton('Xem yêu cầu', () => navigate('approvals')) : '—'],
       }))} />
     </EditSection>
-  </>;
-}
-export function Networks({ client, data, open, notify }: Pick<Props, 'client' | 'open' | 'notify'> & { data: NetworkPageData }) {
-  const [probe, setProbe] = useState<{ snapshot: NetworkPageData; ip: string | null; match: Network | null }>();
-  const [checking, setChecking] = useState(false);
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-  const current = probe?.snapshot === data ? probe : { ip: data.sourceIp, match: matchNetwork(data.sourceIp, data.networks) };
-  const currentCidr = current.ip && canonicalCidr(current.ip, 64);
-  const actors = new Map(data.actors.map(actor => [actor.id, actor.name]));
-  const change = (network?: Network, useCurrent = false) => open({
-    title: network ? 'Chỉnh sửa mạng' : useCurrent ? 'Đăng ký mạng hiện tại' : 'Thêm mạng làm việc',
-    note: useCurrent ? 'Dải dự kiến ' + currentCidr + '. Hãy dùng kết nối bạn muốn cho phép. Máy chủ kiểm tra lại IP qua Cloudflare khi lưu.'
-      : 'Nhập IPv4, IPv6 công cộng hoặc một dải CIDR. Nếu mạng có cả IPv4 và IPv6, hãy kiểm tra và thêm từng dải.',
-    fields: [textField('name', 'Tên mạng', network?.name),
-      ...(!useCurrent ? [textField('cidr', 'IP hoặc CIDR', network?.cidr)] : []),
-      { name: 'enabled', label: 'Cho phép chấm công từ mạng này', type: 'checkbox', value: network?.enabled ?? true }],
-    run: async form => {
-      const input = { name: asText(form, 'name'), cidr: useCurrent ? '' : asText(form, 'cidr'), enabled: form.has('enabled'),
-        expectedCidr: useCurrent ? currentCidr || undefined : undefined, expectedUpdatedAt: network?.updatedAt };
-      await client.call('/admin/networks' + (network ? '/' + network.id : ''), network ? 'PUT' : 'POST', input);
-    },
-  });
-  const remove = (network: Network) => open({
-    title: 'Xóa mạng làm việc', submit: 'Xóa mạng', danger: true, fields: [],
-    note: 'Xóa ' + network.name + ' (' + network.cidr + ') khỏi danh sách mạng được phép chấm công.',
-    run: async () => { await client.call('/admin/networks/' + network.id, 'DELETE'); },
-  });
-  async function test() {
-    setChecking(true);
-    try {
-      const result = await client.call<{ ip: string | null; match: Network | null }>('/admin/network/test');
-      if (mounted.current) {
-        setProbe({ snapshot: data, ...result });
-        notify(result.match ? 'Kết nối được phép qua ' + result.match.name + '.' : 'Kết nối hiện tại chưa được cấp quyền.', !result.match);
-      }
-    } catch (error) { if (mounted.current) notify(errorText(error), true); }
-    finally { if (mounted.current) setChecking(false); }
-  }
-  async function updateFromConnection(id: string) {
-    setChecking(true);
-    const path = '/admin/networks/' + id + '/current-ip';
-    try {
-      const { network, cidr } = await client.call<NetworkIpPreview>(path);
-      if (!mounted.current) return;
-      if (network.cidr === cidr) {
-        notify('Mạng ' + network.name + ' đã dùng dải IP hiện tại.');
-        return;
-      }
-      const familyChanged = network.cidr.includes(':') !== cidr.includes(':');
-      open({
-        title: 'Cập nhật theo IP hiện tại',
-        submit: familyChanged ? 'Xác nhận đổi loại IP' : 'Cập nhật IP',
-        success: 'Đã cập nhật IP cho ' + network.name + '.',
-        fields: [],
-        note: 'Mạng ' + network.name + ' sẽ dùng IP của kết nối bạn đang mở WorkSync.',
-        preview: () => <div className="network-ip-preview">
-          <p>Đang lưu <code>{network.cidr}</code></p>
-          <p>Dải IP mới <code>{cidr}</code></p>
-          {familyChanged && <Notice>Đang đổi giữa IPv4 và IPv6. Thiết bị chỉ có dải IP cũ có thể mất quyền chấm công qua mục này.</Notice>}
-          {!network.enabled && <Notice>Mạng này đang tắt.</Notice>}
-        </div>,
-        run: async () => {
-          await client.call(path, 'PUT', { expectedCidr: cidr, expectedUpdatedAt: network.updatedAt });
-        },
-      });
-    } catch (error) { if (mounted.current) notify(errorText(error), true); }
-    finally { if (mounted.current) setChecking(false); }
-  }
-  return <>
-    <PageTitle title="Mạng làm việc" subtitle="Cấu hình các kết nối Internet được phép chấm công."><button className="button primary" onClick={() => change()}><Plus size={17} /> Thêm mạng</button></PageTitle>
-    <section className="card network-card"><span className="metric-icon metric-indigo"><Wifi size={21} /></span><div><h2>Kết nối hiện tại</h2>
-      <p aria-live="polite">{current.ip ?? 'Không nhận được IP nguồn'} · {current.match?.name ?? 'Chưa được cấp quyền'}</p></div>
-      <div className="inline-actions"><button className="button" disabled={checking} onClick={() => void test()}>{checking ? 'Đang kiểm tra…' : 'Kiểm tra kết nối'}</button>
-        <button className="button" disabled={checking || !currentCidr} onClick={() => change(undefined, true)}>Đăng ký IP hiện tại</button></div>
-    </section>
-    {!data.networks.some(n => n.enabled) && <Notice>Chưa có mạng làm việc đang bật. Nhân viên cần ít nhất một mạng được bật để chấm công.</Notice>}
-    <EditSection title="Danh sách mạng"><Table mobileCards headers={['Tên mạng', 'IP / CIDR', 'Trạng thái', 'Cập nhật', 'Thao tác']} rows={data.networks.map(n => ({
-      key: n.id, cells: [<b>{n.name}</b>, <code>{n.cidr}</code>, <Badge tone={n.enabled ? 'green' : 'gray'}>{n.enabled ? 'Đang bật' : 'Đã tắt'}</Badge>,
-        dd(n.updatedAt), <div className="inline-actions network-row-actions">
-          <button className="button button-sm" disabled={checking} aria-label={'Cập nhật theo IP hiện tại cho ' + n.name}
-            onClick={() => void updateFromConnection(n.id)}>Cập nhật theo IP hiện tại</button>
-          {editButton('Sửa mạng ' + n.name, () => change(n))}
-          {deleteButton('Xóa mạng ' + n.name, () => remove(n))}
-        </div>],
-    }))} /></EditSection>
-    <EditSection title="Lịch sử thay đổi mạng"><Table mobileCards headers={['Thời gian', 'Người thao tác', 'Thay đổi']} rows={data.networkHistory.map(a => ({
-      key: a.id, cells: [dd(a.at) + ' ' + hm(a.at), actors.get(a.actor) ?? a.actor, a.detail || 'Cập nhật cấu hình'],
-    }))} /></EditSection>
   </>;
 }
 function AssignmentPreview({ client, userId, date, range, assignments, template, slot }: {
@@ -316,17 +208,6 @@ function Shifts({ client, data, open, session, range, setRange, refresh }: Props
     </EditSection>
   </>;
 }
-function asDateTime(iso?: string | null) { return iso ? workDate(iso) + 'T' + hm(iso) : ''; }
-export function adjustmentFields(options: { value: string; label: string }[], row?: Attendance): Field[] {
-  return [{ name: 'assignmentId', label: 'Ca làm việc', options, value: options.length === 1 ? options[0].value : undefined },
-    { name: 'checkIn', label: 'Giờ vào ca (giờ Việt Nam)', type: 'datetime-local', value: asDateTime(row?.checkIn) },
-    { name: 'checkOut', label: 'Giờ ra ca (giờ Việt Nam)', type: 'datetime-local', value: asDateTime(row?.checkOut), required: false },
-    reasonField];
-}
-export const adjustmentInput = (data: FormData) => ({
-  assignmentId: asText(data, 'assignmentId'), checkIn: localTime(asText(data, 'checkIn')),
-  checkOut: asText(data, 'checkOut') ? localTime(asText(data, 'checkOut')) : null, reason: asText(data, 'reason'),
-});
 const attendancePageSize = 20;
 function AttendancePage({ page, data, session, range, setRange, open, client, notify, loading }: Props) {
   const [person, setPerson] = useState('');
@@ -418,8 +299,8 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
   async function exportExcel() {
     setExporting(true);
     try {
-      const [fresh, current] = await Promise.all([
-        client.call<AdminSnapshot>('/admin/snapshot?' + queryDays(range)), client.call<Session>('/session'),
+      const [fresh, current, { saveWorkbook, timesheetRows, workbook }] = await Promise.all([
+        client.call<AdminSnapshot>('/admin/snapshot?' + queryDays(range)), client.call<Session>('/session'), import('./excel'),
       ]);
       const selected = filteredRows(fresh, new Map(fresh.attendance.map(row => [row.assignmentId, row])), current.now);
       if (!selected.length) throw new UIError('Không còn ca phù hợp với bộ lọc để xuất.');

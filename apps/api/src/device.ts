@@ -44,11 +44,11 @@ export async function approved(db: Reader, user: User, binding: Proof | null, no
   }
   return device;
 }
-export async function session(db: Reader, user: User, binding: Proof | null, source: string | null): Promise<Session> {
+export async function session(db: Reader, user: User, binding: Proof | null, source: string | null, policy = networkPolicy(db)): Promise<Session> {
   const now = iso();
   const [device, work, networks] = await Promise.all([
     binding ? db.get<Device>(devicePath(binding.deviceId)) : Promise.resolve(null),
-    db.get<Settings>(settingsPath), networkPolicy(db),
+    db.get<Settings>(settingsPath), policy,
   ]);
   const issue = browserState(device, user, binding, now);
   const known = device && binding && device.userId === user.id && equalHash(device.secretHash, binding.secretHash) ? device : null;

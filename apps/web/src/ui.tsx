@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Activity, AlertCircle, CircleCheck, LoaderCircle, X } from 'lucide-react';
-import { motion } from 'motion/react';
 import { ZONE, dayOffset, workDate } from '../../../packages/shared/attendance';
 import type { Assignment } from '../../../packages/types';
 import { errorText } from './client';
@@ -143,10 +142,9 @@ export function Modal({ content, close, done }: { content: ModalContent; close: 
 }
 export function Toast({ message, close, danger = false }: { message: string; close: () => void; danger?: boolean }) {
   useEffect(() => { const id = window.setTimeout(close, 4400); return () => window.clearTimeout(id); }, [message, close]);
-  return <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.18 }}
-    className={'toast' + (danger ? ' toast-error' : '')} role={danger ? 'alert' : 'status'}>
-    {danger ? <AlertCircle size={21} /> : <motion.span initial={{ scale: 0.88 }} animate={{ scale: 1 }}><CircleCheck size={21} /></motion.span>}
+  return <div className={'toast' + (danger ? ' toast-error' : '')} role={danger ? 'alert' : 'status'}>
+    {danger ? <AlertCircle size={21} /> : <span><CircleCheck size={21} /></span>}
     <span>{message}</span><button type="button" aria-label="Đóng thông báo" className="icon-button" onClick={close}><X size={16} /></button>
-  </motion.div>;
+  </div>;
 }
 

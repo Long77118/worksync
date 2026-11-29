@@ -3,7 +3,6 @@ import { Download } from 'lucide-react';
 import type { MonthlyTimesheet, User } from '../../../packages/types';
 import { workDate } from '../../../packages/shared/attendance';
 import { errorText, type Client } from './client';
-import { monthlyWorkbook, saveWorkbook } from './excel';
 import { reconcileMonth, type ReconciledMonth } from './timesheet-report';
 import { dd, hm, Table } from './ui';
 
@@ -15,6 +14,7 @@ export function MonthlyTimesheetExport({ client, now, staff, notify }: {
   const [employeeId, setEmployeeId] = useState('');
   const [report, setReport] = useState<ReconciledMonth>();
   const [busy, setBusy] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState('');
   const teams = [...new Set(staff.map(user => user.team).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'vi'));
   const employees = staff.filter(user => !team || user.team === team)
@@ -30,13 +30,16 @@ export function MonthlyTimesheetExport({ client, now, staff, notify }: {
     finally { setBusy(false); }
   }
 
-  function download() {
+  async function download() {
     if (!report) return;
+    setDownloading(true);
     try {
+      const { monthlyWorkbook, saveWorkbook } = await import('./excel');
       const draft = report.activePeriod || report.pendingRows.length > 0;
       saveWorkbook(monthlyWorkbook(report), 'WorkSync-BangCong-' + report.month + (draft ? '-DoiSoat' : '') + '.xlsx');
       notify('Đã xuất bảng công tháng ' + report.month + '.');
     } catch (error) { notify(errorText(error), true); }
+    finally { setDownloading(false); }
   }
 
   return <section className="card section-card monthly-timesheet" aria-labelledby="monthly-timesheet-title">
@@ -66,8 +69,8 @@ export function MonthlyTimesheetExport({ client, now, staff, notify }: {
           key: row.id, cells: [dd(row.date), report.staff.get(row.userId)?.name ?? row.userId, row.name || row.id, row.status, row.adjustment || '—'],
         }))} />
       </details>}
-      <button type="button" className="button primary" disabled={!report.employees.length} onClick={download}>
-        <Download size={17} />{report.activePeriod || report.pendingRows.length ? 'Tải bản đối soát Excel' : 'Xuất bảng công tháng'}
+      <button type="button" className="button primary" disabled={downloading || !report.employees.length} onClick={() => void download()}>
+        <Download size={17} />{downloading ? 'Đang xuất…' : report.activePeriod || report.pendingRows.length ? 'Tải bản đối soát Excel' : 'Xuất bảng công tháng'}
       </button>
     </div>}
   </section>;

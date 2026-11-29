@@ -101,7 +101,18 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
     }
     return c.json({ status: 'ok' });
   });
-  app.get('/v1/session', async c => c.json(await session(c.var.db, c.var.actor.user, await binding(c), c.var.ip)));
+  app.get('/v1/session', async c => {
+    const { db, actor, ip } = c.var;
+    const proof = await binding(c);
+    if (actor.user.role !== 'admin' || c.req.query('view') !== 'networks') {
+      return c.json(await session(db, actor.user, proof, ip));
+    }
+    const policy = networkPolicy(db);
+    const [current, networks] = await Promise.all([
+      session(db, actor.user, proof, ip, policy), networkPage(db, ip, policy),
+    ]);
+    return c.json({ ...current, networkPage: networks });
+  });
   app.post('/v1/device/register/options', async c => c.json(await registrationOptions(c.env, c.var.db, c.var.actor, await body(c, enrollOptions))));
   app.post('/v1/device/register/finish', async c => c.json(await register(c.env, c.var.db, c.var.actor, await body(c, enrollFinish)), 201));
 
