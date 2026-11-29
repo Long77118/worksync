@@ -376,9 +376,11 @@ input:not([type="checkbox"]),textarea,select { border:1px solid var(--line); pad
 .app.app-employee .button.primary:hover:not(:disabled) { background:var(--employee-primary-hover); border-color:var(--employee-primary-hover); }
 .app.app-employee .button:disabled { opacity:1; background:var(--employee-muted-button); border-color:var(--line); color:var(--employee-muted-ink); }
 .app.app-employee :is(.button,.icon-button,.link-button,.demo-chip,.user-button,.calendar button) { min-height:44px; }
-.app.app-employee :is(.icon-button,.calendar button) { min-width:44px; }
-.app.app-employee .calendar button { min-width:0; }
-.app.app-employee .calendar { column-gap:0; }
+.app.app-employee .icon-button { min-width:44px; }
+.app.app-employee .calendar { grid-template-columns:repeat(7,minmax(44px,1fr)); column-gap:0; overflow-x:auto; }
+@media (max-width:380px) {
+  .app.app-employee .calendar { padding-inline:0; }
+}
 .app.app-employee .bottom-nav { min-height:calc(var(--employee-nav-height) + env(safe-area-inset-bottom)); }
 .app.app-employee .bottom-nav button { width:min(25%,144px); min-height:48px; font-size:12px; }
 .app.app-employee .bottom-nav button[aria-current] { background:var(--employee-chip-surface); color:var(--employee-chip-ink); }
@@ -413,11 +415,29 @@ input:not([type="checkbox"]),textarea,select { border:1px solid var(--line); pad
 .employee-shift-info p { font-size:12px; color:var(--soft); line-height:1.35; }
 .app.app-employee .employee-today .schedule-total { padding-block:7px 9px; }
 .employee-punch-dock { position:fixed; z-index:6; bottom:calc(var(--employee-nav-height) + env(safe-area-inset-bottom)); inset-inline:0; width:min(100%,790px); margin-inline:auto; padding:8px max(12px,env(safe-area-inset-right)) 7px max(12px,env(safe-area-inset-left)); background:var(--canvas); border-top:1px solid var(--line); }
-.app.app-employee .employee-punch { width:100%; min-height:68px; border-radius:22px; justify-content:center; font-size:19px; font-weight:800; }
+.app.app-employee .employee-punch-dock .employee-punch { width:100%; min-height:68px; border-radius:22px; justify-content:center; font-size:19px; font-weight:800; }
 .app.app-employee .employee-punch:not(:disabled) { box-shadow:0 5px 0 rgb(0 0 0 / .22); }
 .employee-punch-dock > p { margin:7px 2px 0; text-align:center; color:var(--soft); font-size:13px; line-height:1.24; }
 .employee-punch-dock > .form-error { color:var(--rose); margin:0 2px 7px; }
 @media (max-width:650px) {
   .app.app-employee .attendance-content { padding-top:12px; }
   .app.app-employee .attendance-content > .page-stack { gap:10px; }
+}
+
+.app.app-employee .employee-install-hint { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:start; gap:8px; padding:8px 9px 8px 12px; color:var(--soft); }
+.employee-install-hint > svg { color:var(--accent); margin-top:3px; }
+.employee-install-hint strong { color:var(--ink); font-size:14px; }
+.employee-install-hint p { margin:3px 0 0; line-height:1.35; font-size:13px; }
+.employee-shift-info .employee-shift-warning { color:var(--rose); font-weight:800; }
+.app.app-employee .calendar .work-dot { background:var(--employee-chip-ink); width:7px; height:7px; }
+.app.app-employee .calendar .late-dot { background:var(--wait-ink); width:9px; border-radius:0; clip-path:polygon(50% 0, 100% 100%, 0 100%); }
+.employee-punch-done { margin:auto; width:min(calc(100% - 28px),380px); border:1.5px solid var(--line); border-radius:24px; background:var(--surface); color:var(--ink); padding:0; }
+.employee-punch-done::backdrop { background:rgb(24 18 25 / .55); }
+.employee-punch-done-content { display:grid; justify-items:center; padding:18px 20px; text-align:center; }
+.employee-done-icon { width:52px; height:52px; display:grid; place-items:center; border-radius:50%; color:var(--employee-chip-ink); background:var(--employee-chip-surface); }
+.employee-punch-done h2 { margin:0; font-size:27px; font-weight:800; line-height:1.15; }
+.employee-punch-done p { margin:6px 0 18px; font-size:14px; color:var(--soft); }
+.employee-punch-done button { width:100%; }
+@media (prefers-reduced-motion:reduce) {
+  .app.app-employee :is(.pulse,.receipt-icon,.employee-mascot) { animation:none !important; }
 }

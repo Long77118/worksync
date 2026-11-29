@@ -55,9 +55,13 @@ test('nhân viên: xem ca, xác nhận ra ca và kiểm tra lịch sử', async 
   await page.getByRole('button', { name: 'Chế độ demo' }).click();
   await expect(page.getByRole('heading', { name: 'Xin chào, Linh!' })).toBeVisible();
   await page.getByRole('button', { name: 'Chấm công ra ca' }).click();
+  const done = page.getByRole('dialog', { name: /Đã ra ca/ });
+  await expect(done.getByRole('img', { name: 'Linh vật WorkSync mỉm cười' })).toBeVisible();
+  await done.getByRole('button', { name: 'Xong' }).click();
   await expect(page.getByRole('status', { name: 'Lượt chấm gần nhất' })).toContainText('Đã ra ca lúc');
   await page.getByRole('button', { name: 'Lịch sử', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Lịch sử chấm công' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '26/11/2026, đã vào 2 ca' }).locator('.work-dot')).toBeVisible();
   await expect(page.getByText('Ngày đi làm')).toBeVisible();
   await page.getByRole('button', { name: 'Tháng trước' }).click();
   await expect(page.getByRole('heading', { name: 'Tháng 10/2026' })).toBeVisible();
@@ -182,14 +186,16 @@ test('nhân viên: nút chấm công bấm được ngay ở 360 px và giữ bi
   await page.getByRole('button', { name: 'Chế độ demo' }).click();
   const punch = page.getByRole('button', { name: 'Chấm công ra ca' });
   await expect(punch).toBeVisible();
+  await expect(page.getByRole('list', { name: 'Các ca hôm nay' }).getByRole('listitem')).toHaveCount(2);
   expect(await punch.evaluate(button => {
     const rect = button.getBoundingClientRect();
     const middle = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-    return Boolean(middle && button.contains(middle) && rect.bottom <= innerHeight);
+    return Boolean(middle && button.contains(middle) && rect.bottom <= innerHeight && rect.height >= 68);
   })).toBe(true);
   await punch.click();
+  await page.getByRole('dialog', { name: /Đã ra ca/ }).getByRole('button', { name: 'Xong' }).click();
   await expect(page.getByRole('heading', { name: 'Nghỉ giữa hai ca' })).toBeVisible();
-  await expect(page.getByText('Có thể chấm vào từ 12:00.', { exact: false })).toBeVisible();
+  await expect(page.getByText(/Mở chấm công lúc 12:00 \(còn \d+ phút\)/)).toBeVisible();
   const receipt = page.getByRole('status', { name: 'Lượt chấm gần nhất' });
   await expect(receipt).toContainText('Đã ra ca lúc');
   await expect(receipt).toContainText('Ca sáng');
@@ -373,9 +379,61 @@ test('nhân viên xem IP và kiểm tra lại khi mạng chưa được phép', 
   await expect(page.getByText('Đã tắt', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Chế độ demo' }).click();
   await expect(page.getByText('203.0.113.24', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Kiểm tra lại kết nối' }).click();
+  await expect(page.getByText('Bạn chưa ở Wi-Fi công ty. Hãy kết nối Wi-Fi công ty, tắt 4G rồi bấm Kiểm tra lại.')).toBeVisible();
+  await page.getByRole('button', { name: 'Kiểm tra lại', exact: true }).click();
   await expect(page.getByText('Mạng chưa xác minh', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Chấm công ra ca' })).toBeDisabled();
+});
+test('nhân viên: chỉ nhắc cài ứng dụng trong Safari iOS và nhớ khi đóng', async ({ page }) => {
+  await page.addInitScript(() => {
+    const device = new URL(location.href).searchParams.get('previewDevice');
+    if (!device) return;
+    Object.defineProperty(navigator, 'userAgent', { get: () => device === 'chrome'
+      ? 'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 CriOS/121.0 Mobile/15E148 Safari/604.1'
+      : 'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Version/17.5 Mobile/15E148 Safari/604.1' });
+    Object.defineProperty(navigator, 'standalone', { get: () => device === 'standalone' });
+  });
+  const hint = page.getByRole('complementary', { name: 'Cài WorkSync trên iPhone hoặc iPad' });
+  for (const device of ['standalone', 'chrome', 'safari']) {
+    await page.goto('/?previewDevice=' + device);
+    await page.getByRole('button', { name: 'Chế độ demo' }).click();
+    await expect(page.getByRole('heading', { name: 'Xin chào, Linh!' })).toBeVisible();
+    if (device === 'safari') await expect(hint).toBeVisible();
+    else await expect(hint).toHaveCount(0);
+  }
+  await hint.getByRole('button', { name: 'Đóng gợi ý cài WorkSync' }).click();
+  await expect(hint).toHaveCount(0);
+  await page.reload();
+  await page.getByRole('button', { name: 'Chế độ demo' }).click();
+  await expect(page.getByRole('heading', { name: 'Xin chào, Linh!' })).toBeVisible();
+  await expect(hint).toHaveCount(0);
+});
+test('nhân viên: danh sách 1 và 0 ca, cùng dấu lịch có ca đi trễ', async ({ page }) => {
+  await page.goto('/#shifts');
+  const afternoon = page.getByRole('row', { name: /Nguyễn Hà Linh.*Ca 2 · Ca chiều/ });
+  await afternoon.getByRole('button', { name: 'Gỡ ca' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Gỡ ca' }).click();
+  await expect(afternoon).toHaveCount(0);
+  const demo = page.getByRole('button', { name: 'Chế độ demo' });
+  await demo.click();
+  await expect(page.getByRole('list', { name: 'Các ca hôm nay' }).getByRole('listitem')).toHaveCount(1);
+  await page.evaluate(() => {
+    const key = 'ws:demo:v1';
+    const data = JSON.parse(sessionStorage.getItem(key)!);
+    data.assignments = data.assignments.filter((shift: { userId: string; date: string }) => shift.userId !== 'emp1' || shift.date !== '2026-11-27');
+    data.attendance = data.attendance.filter((record: { userId: string; date: string }) => record.userId !== 'emp1' || record.date !== '2026-11-27');
+    const late = data.attendance.find((row: { id: string }) => row.id === 'emp1~2026-11-26~2');
+    late.lateMinutes = 10;
+    sessionStorage.setItem(key, JSON.stringify(data));
+  });
+  await page.reload();
+  await demo.click();
+  await expect(page.getByText('Lịch hôm nay đang trống.')).toBeVisible();
+  await expect(page.getByRole('img', { name: 'Linh vật WorkSync đang nghỉ' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Không có lượt chấm' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Lịch sử', exact: true }).click();
+  const late = page.getByRole('button', { name: '26/11/2026, đã vào 2 ca, đi trễ 1 ca' });
+  await expect(late.locator('.late-dot')).toBeVisible();
 });
 test('bảng công: lọc tháng và tải tệp XLSX', async ({ page, browserName }, testInfo) => {
   await page.addInitScript(() => {

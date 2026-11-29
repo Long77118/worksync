@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Fingerprint, LogOut, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
+import { ArrowRight, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Fingerprint, LogOut, ShieldCheck, Smartphone, Wifi, X } from 'lucide-react';
 import '@fontsource/nunito/latin-600.css';
 import '@fontsource/nunito/latin-700.css';
 import '@fontsource/nunito/latin-800.css';
@@ -8,7 +8,7 @@ import '@fontsource/nunito/vietnamese-700.css';
 import '@fontsource/nunito/vietnamese-800.css';
 import type { Assignment, Attendance, AttendanceRequest, EmployeeHome, LeaveRequest, Session } from '../../../packages/types';
 import { employeePasswordMin, passwordMax } from '../../../packages/shared/accounts';
-import { dayOffset, duration, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
+import { checkInOpens, dayOffset, duration, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
 import { errorText, type Client, UIError } from './client';
 import { adjustmentFields, adjustmentInput } from './admin';
 import { CompletedWorkNotification, NotificationControls } from './notifications';
@@ -36,6 +36,62 @@ function useServerClock(server: string) {
 function shiftHours(shift: Assignment) {
   return hm(shift.startsAt) + ' – ' + hm(shift.endsAt) + (workDate(shift.startsAt) !== workDate(shift.endsAt) ? ' hôm sau' : '');
 }
+
+const installHintKey = 'ws:dismiss-ios-install';
+function canShowIosInstallHint() {
+  const { userAgent, platform, maxTouchPoints, standalone } = navigator as Navigator & { standalone?: boolean };
+  const ios = /iP(?:hone|ad|od)/i.test(userAgent) || (platform === 'MacIntel' && maxTouchPoints > 1);
+  const safari = /Version\/[\d.]+.*Safari\//i.test(userAgent) && !/CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo|GSA/i.test(userAgent);
+  if (!ios || !safari || standalone || window.matchMedia('(display-mode: standalone)').matches) return false;
+  try { return localStorage.getItem(installHintKey) !== '1'; } catch { return true; }
+}
+function IosInstallHint() {
+  const [visible, setVisible] = useState(canShowIosInstallHint);
+  if (!visible) return null;
+  return <aside className="card employee-install-hint" aria-label="Cài WorkSync trên iPhone hoặc iPad">
+    <Smartphone size={20} aria-hidden="true" />
+    <div><strong>Thêm WorkSync vào Màn hình chính</strong>
+      <p>Trong Safari, chọn Chia sẻ rồi Thêm vào Màn hình chính. Mở từ biểu tượng WorkSync trước khi đăng ký thiết bị.</p></div>
+    <button className="icon-button" aria-label="Đóng gợi ý cài WorkSync" type="button" onClick={() => {
+      try { localStorage.setItem(installHintKey, '1'); } catch { /* Dismiss for this view. */ }
+      setVisible(false);
+    }}><X size={18} aria-hidden="true" /></button>
+  </aside>;
+}
+
+function PunchDone({ row, close }: { row: Attendance; close(): void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element || element.open) return;
+    element.showModal();
+    return () => { if (element.open) element.close(); };
+  }, []);
+  return <dialog ref={dialog} className="employee-punch-done" aria-labelledby="employee-punch-result"
+    onCancel={event => { event.preventDefault(); close(); }}>
+    <div className="employee-punch-done-content">
+      <span className="employee-done-icon"><Check size={32} strokeWidth={2.8} aria-hidden="true" /></span>
+      <Mascot mood="happy" />
+      <h2 id="employee-punch-result">{row.checkOut ? 'Đã ra ca ' : 'Đã vào ca '}{hm(row.checkOut ?? row.checkIn)}</h2>
+      <p>{row.shiftName}</p>
+      <button className="button primary" type="button" autoFocus onClick={close}>Xong</button>
+    </div>
+  </dialog>;
+}
+
+function punchError(error: unknown) {
+  if (error instanceof UIError) {
+    if (error.code === 'DEVICE_REQUIRED') return 'Thiết bị này cần được duyệt. Mở mục Thiết bị để kiểm tra trạng thái.';
+    if (error.code === 'NETWORK_REQUIRED' || error.code === 'OFFLINE') {
+      return 'Chưa thể ghi giờ. Kết nối Wi-Fi công ty rồi bấm Kiểm tra lại.';
+    }
+  }
+  if (error instanceof Error && ['NotAllowedError', 'AbortError'].includes(error.name)) {
+    return 'Xác minh đã hủy hoặc hết thời gian. Hãy chạm nút chấm công để thử lại.';
+  }
+  return errorText(error);
+}
+
 export function ShiftList({ shifts, today, ready, onAdjust }: {
   shifts: ReturnType<typeof attendanceView>['shifts']; today: string; ready?: string;
   onAdjust(shift: Assignment, row?: Attendance): void;
@@ -47,6 +103,7 @@ export function ShiftList({ shifts, today, ready, onAdjust }: {
       <div className="employee-shift-info"><strong>{shift.name}</strong>
         <p>{shiftHours(shift)}{shift.date !== today ? ' · Ngày công ' + dd(shift.date) : ''}</p>
         {row?.checkIn && <p>Vào {hm(row.checkIn)}{row.checkOut && ' · Ra ' + hm(row.checkOut)}</p>}
+        {status === 'missing-out' && <p className="employee-shift-warning">Bạn chưa chấm ra ca</p>}
         {(status === 'missing-in' || status === 'missing-out') && <button className="link-button" type="button" onClick={() => onAdjust(shift, row)}>Gửi điều chỉnh</button>}
       </div>
       <span className="employee-shift-state">{shift.id === ready ? 'Sẵn sàng vào ca' : status === 'scheduled' ? 'Mở lúc ' + hm(opens)
@@ -58,6 +115,7 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<(() => Promise<Attendance>)>();
   const [recorded, setRecorded] = useState<{ row: Attendance; snapshot: EmployeeHome }>();
+  const [success, setSuccess] = useState<Attendance>();
   const [error, setError] = useState('');
   const inProgress = useRef(false);
   const clock = useServerClock(session.now);
@@ -93,10 +151,11 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
       }
       const record = confirmation ? await confirmation() : await (await client.preparePunch(action))();
       setRecorded({ row: record, snapshot: home });
+      setSuccess(record);
       setConfirmation(undefined);
       refresh();
     } catch (error) {
-      setError(errorText(error));
+      setError(punchError(error));
       if (confirmation || (error instanceof UIError && error.code === 'NETWORK_REQUIRED')) {
         setConfirmation(undefined);
         refresh();
@@ -109,7 +168,7 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
   const headline = action ? shift?.name : next ? (between ? 'Nghỉ giữa hai ca' : 'Sắp tới ca của bạn')
     : missing.length ? 'Ca cần kiểm tra' : shifts.length ? 'Đã xong các ca hôm nay' : 'Hôm nay bạn không có ca';
   const detail = action && shift ? shiftHours(shift) : next
-    ? next.shift.name + ' bắt đầu lúc ' + hm(next.shift.startsAt) + '. Bạn có thể chấm vào từ ' + hm(next.opens) + '.'
+    ? 'Mở chấm công lúc ' + hm(next.opens) + ' (còn ' + Math.max(1, Math.ceil((checkInOpens(next.shift) - Date.parse(now)) / MINUTE)) + ' phút).'
     : missing.length ? 'Kiểm tra lượt chấm còn thiếu trong lịch hôm nay.' : undefined;
   return <>
     <header className="employee-welcome">
@@ -129,10 +188,10 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
       </section>
     </div>
     {blocked && <div className="attendance-connection" role="status"><Wifi size={19} aria-hidden="true" /><div>
-      <p>{!online ? 'Mất Internet. WorkSync chưa thể xác thực chấm công.' : 'Thiết bị chưa kết nối mạng làm việc được phép.'}</p>
+      <p>{!online ? 'Mất Internet. WorkSync chưa thể xác thực chấm công.' : 'Bạn chưa ở Wi-Fi công ty. Hãy kết nối Wi-Fi công ty, tắt 4G rồi bấm Kiểm tra lại.'}</p>
       {online && session.sourceIp && <p>IP hiện tại <code>{session.sourceIp}</code>. Bạn có thể gửi IP này cho quản trị viên.</p>}
       <button className="link-button" type="button" onClick={refresh} disabled={!online || refreshing}>
-        {refreshing ? 'Đang kiểm tra…' : 'Kiểm tra lại kết nối'}
+        {refreshing ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
       </button>
     </div></div>}
     <section className="card day-schedule employee-today" aria-labelledby="attendance-action-title">
@@ -154,6 +213,7 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
         <p>{receipt.row.shiftName}{receipt.row.date !== today ? ' · Ngày công ' + dd(receipt.row.date) : ''}
           {receiptMatches && receipt.row.checkOut ? ' · Xong ca rồi, nghỉ tay chút nha!' : ''}</p></div>
     </section>}
+    <IosInstallHint />
     <CompletedWorkNotification client={client} now={session.now} />
     <div className="employee-punch-dock">
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -163,8 +223,10 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
           : action === 'in' ? 'Chấm công vào ca' : next ? 'Chưa đến giờ chấm công' : 'Không có lượt chấm'}
       </button>
       <p>{action && !blocked ? (confirmation ? 'Chạm để mở xác minh passkey.' : 'Sau khi chạm, mở khóa bằng vân tay hoặc khuôn mặt để xác nhận.')
-        : blocked ? 'Kết nối mạng làm việc để chấm công.' : next ? 'Mở lúc ' + hm(next.opens) : 'Các ca cần kiểm tra có trong lịch phía trên.'}</p>
+        : blocked ? 'Kết nối mạng làm việc để chấm công.' : next ? 'Mở lúc ' + hm(next.opens)
+          : missing.length ? 'Xem ca cần kiểm tra trong lịch phía trên.' : 'Bạn không có ca nào cần chấm lúc này.'}</p>
     </div>
+    {success && <PunchDone row={success} close={() => setSuccess(undefined)} />}
   </>;
 }
 function openAdjustment(client: Client, open: Props['open'], shifts: Assignment[], row?: Attendance) {
@@ -240,10 +302,11 @@ function HistoryPage({ client, session, open, refresh }: Props) {
         {Array.from({ length: Number(to.slice(-2)) }, (_, i) => {
           const day = dayOffset(from, i);
           const records = dayRecords.get(day);
+          const late = records?.filter(row => row.lateMinutes > 0).length ?? 0;
           return <button key={day} aria-pressed={day === selected} aria-current={day === today ? 'date' : undefined}
-            aria-label={dd(day) + (records ? ', đã vào ' + records.length + ' ca' : '')}
+            aria-label={dd(day) + (records ? ', đã vào ' + records.length + ' ca' : '') + (late ? ', đi trễ ' + late + ' ca' : '')}
             className={day === today ? 'today' : ''} onClick={() => setSelected(day)}>
-            {i + 1}<i className={records ? 'work-dot' : ''} /></button>;
+            {i + 1}<i className={late ? 'work-dot late-dot' : records ? 'work-dot' : ''} aria-hidden="true" /></button>;
         })}</div></section>
       <section className="card employee-card"><div className="card-head"><div><h2>{selected ? 'Ngày ' + dd(selected) : 'Ca làm trong tháng'}</h2>
         {selected && <p>Tổng giờ đã làm · {duration((dayRecords.get(selected) ?? []).reduce((total, row) => total + row.workedMinutes, 0))}</p>}</div>
@@ -287,6 +350,7 @@ function MyDevice({ session, client, open, refresh }: Props) {
   });
   return <>
     <PageTitle title="Thiết bị của tôi" />
+    <IosInstallHint />
     <section className="card device-overview">
       <div className="device-heading"><span className="device-symbol"><Smartphone size={25} /></span><div>
         <Badge tone={session.deviceAccess ? 'green' : pending ? 'amber' : 'gray'}>{session.deviceAccess ? 'Đã duyệt' : pending ? 'Chờ quản trị viên duyệt' : 'Chưa được duyệt'}</Badge>
