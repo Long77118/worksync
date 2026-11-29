@@ -183,7 +183,7 @@ svg { flex-shrink:0; }
 .attendance-actions { flex-wrap:wrap; }
 .rotation-settings { padding:16px; }
 .rotation-settings summary { cursor:pointer; font-weight:700; }
-.rotation-settings > p, .rotation-preview > p { font-size:13px; color:var(--muted); }
+.rotation-settings > p, .rotation-preview > p, .rotation-confirmation-hint { font-size:13px; color:var(--muted); }
 .rotation-settings fieldset { border:0; padding:0; margin:0; min-inline-size:0; }
 .rotation-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 160px),1fr)); gap:8px 12px; }
 .rotation-weekdays { display:flex; flex-wrap:wrap; gap:0 14px; }
@@ -191,6 +191,8 @@ svg { flex-shrink:0; }
 .rotation-off { display:flex; flex-wrap:wrap; align-items:end; gap:8px; margin-bottom:12px; }
 .rotation-off .field { margin:0; }
 .rotation-off-list { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
+.rotation-actions { flex-wrap:wrap; }
+.rotation-confirmation-hint { margin:8px 0 0; }
 .rotation-preview .table-scroll { max-height:520px; overflow:auto; margin-bottom:12px; }
 .assignment-preview { padding:11px 12px; border:1px solid var(--line); border-radius:9px; background:var(--subtle); margin-top:11px; font-size:12px; }
 .assignment-preview ul { list-style:none; padding:0; margin:7px 0; }

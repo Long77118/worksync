@@ -92,7 +92,11 @@ function Configuration({ client, employeeId, today, shifts, initial, done }: Con
             onClick={() => { setDaysOff(daysOff.filter(day => day !== date)); invalidate(); }}>{dd(date)} ×</button>)}
         </div>}
         <Fields fields={[{ name: 'enabled', label: 'Tự tạo ca theo lịch A/B', type: 'checkbox', value: config?.enabled ?? true }]} />
-        <button className="button" disabled={!available.length}>Xem trước</button>
+        <div className="inline-actions rotation-actions">
+          <button type="submit" className="button" disabled={!available.length}>Xem trước</button>
+          <button type="button" className="button primary" disabled={!preview || saved} onClick={() => void save()}>Xác nhận lịch</button>
+        </div>
+        {!preview && available.length > 0 && <p className="rotation-confirmation-hint">Xem trước để kiểm tra ca trước khi xác nhận.</p>}
       </fieldset>
     </form>
     {error && <p className="form-error" role="alert">{error}</p>}
@@ -105,7 +109,6 @@ function Configuration({ client, employeeId, today, shifts, initial, done }: Con
           <span key={shift.id}>{shift.name} · {hm(shift.startsAt)}–{hm(shift.endsAt)}</span>)}</span>,
           day.issue ?? (day.phase ? 'Sẵn sàng' : preview.config.enabled ? 'Nghỉ hoặc ngoài kỳ lặp' : 'Đã tắt lịch lặp')],
       }))} empty="Lịch chưa đến phạm vi tạo ca 30 ngày." />
-      <button type="button" className="button primary" disabled={busy || saved} onClick={() => void save()}>Áp dụng lịch</button>
     </div>}
   </>;
 }
