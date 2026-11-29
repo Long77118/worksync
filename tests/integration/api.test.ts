@@ -572,6 +572,44 @@ describe('Lịch lặp A/B', () => {
     expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'shift.rotation_generated' }] })).toHaveLength(1);
   });
 
+  it('đổi lượt vào thứ Hai, giữ lượt khi duyệt nghỉ và tự gia hạn lịch theo tuần', async () => {
+    const monday = dayOffset(start, 2);
+    const tuesday = dayOffset(monday, 1);
+    const wednesday = dayOffset(monday, 2);
+    const thursday = dayOffset(monday, 3);
+    const nextMonday = dayOffset(monday, 7);
+    const wholeWeekOff = dayOffset(monday, 14);
+    const afterWeekOff = dayOffset(monday, 21);
+    const weekly: RotationConfig = { ...config, first: 'B', cadence: 'week', daysOff: [tuesday,
+      ...Array.from({ length: 7 }, (_, index) => dayOffset(wholeWeekOff, index))] };
+    const saved = await apply(weekly);
+    expect(saved.status).toBe(200);
+    const { rotation, preview } = await saved.json() as { rotation: ShiftRotation; preview: RotationPreview };
+    expect(rotation.config.cadence).toBe('week');
+    const phase = (date: string) => preview.days.find(row => row.date === date)?.phase;
+    expect([start, sunday, monday, tuesday, wednesday, thursday, nextMonday, wholeWeekOff, afterWeekOff].map(phase))
+      .toEqual(['B', null, 'A', null, 'A', 'A', 'B', null, 'B']);
+
+    const submitted = await api('/employee/leave', { data: { date: wednesday, reason: 'Xin nghỉ để giải quyết việc riêng.' } });
+    expect(submitted.status).toBe(201);
+    const leave = await submitted.json() as LeaveRequest;
+    expect((await api('/admin/leave-requests/' + leave.id, { as: 'adm', data: {
+      approve: true, reason: 'Đã xác nhận lịch nghỉ.', expectedCreatedAt: leave.createdAt,
+    } })).status).toBe(200);
+    expect(await db.get(at(wednesday, 1))).toBeNull();
+    expect(await db.get(at(wednesday, 2))).toBeNull();
+    expect(await db.get(at(thursday, 1))).toMatchObject({ shiftId: 'a1' });
+    expect(await db.get(at(nextMonday, 1))).toMatchObject({ shiftId: 'b1' });
+
+    const updated = await apply({ ...weekly, cadence: undefined }, rotation.revision);
+    expect(updated.status).toBe(200);
+    expect(await updated.json()).toMatchObject({ rotation: { config: { cadence: 'week' } } });
+    const extended = dayOffset(start, 30);
+    expect(await db.get(at(extended, 1))).toBeNull();
+    await runRotations(db, instant(start, '02:00'));
+    expect(await db.get(at(extended, 1))).toMatchObject({ shiftId: 'a1' });
+  });
+
   it('tính lại ngày nghỉ, giữ lịch phân tay và không mọc lại ca đã gỡ', async () => {
     const manualDay = dayOffset(day, 5);
     const manual = assignmentFor(templates[0], employee.id, manualDay);

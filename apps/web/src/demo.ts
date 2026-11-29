@@ -164,7 +164,8 @@ export function demoClient(): Client {
       if (!shift) throw new UIError('Không tìm thấy mẫu ca.');
       return [id, shift];
     }));
-    const rotation = { revision: createId(), userId: uid, config, shifts };
+    const cadence = config.cadence ?? current?.config.cadence ?? 'workday';
+    const rotation = { revision: createId(), userId: uid, config: { ...config, cadence }, shifts };
     const conflictDay = overlappingRotationPhase(rotation);
     if (conflictDay) throw new UIError('Hai ca của ngày ' + conflictDay + ' bị trùng giờ.');
     return { rotation, plan: calendar(rotation) };

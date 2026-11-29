@@ -30,6 +30,7 @@ function Configuration({ client, employeeId, today, shifts, initial, done }: Con
     const input: RotationConfig = {
       startDate: asText(fields, 'startDate'), endDate: asText(fields, 'endDate') || null,
       first: fields.get('first') === 'B' ? 'B' : 'A', enabled: fields.has('enabled'),
+      cadence: fields.get('cadence') === 'week' ? 'week' : 'workday',
       a: [asText(fields, 'a1'), asText(fields, 'a2')], b: [asText(fields, 'b1'), asText(fields, 'b2')],
       weekdaysOff: fields.getAll('weekdaysOff').map(Number), daysOff,
     };
@@ -63,13 +64,15 @@ function Configuration({ client, employeeId, today, shifts, initial, done }: Con
         <div className="rotation-fields"><Fields fields={[
           { name: 'startDate', label: 'Ngày bắt đầu', type: 'date', value: config?.startDate ?? dayOffset(today, 1) },
           { name: 'endDate', label: 'Ngày kết thúc (tùy chọn)', type: 'date', required: false, value: config?.endDate ?? '' },
-          { name: 'first', label: 'Lượt đầu', options: [{ label: 'Ngày A', value: 'A' }, { label: 'Ngày B', value: 'B' }], value: config?.first ?? 'A' },
+          { name: 'cadence', label: 'Chu kỳ A/B', options: [{ label: 'Theo ngày đi làm', value: 'workday' },
+            { label: 'Theo tuần', value: 'week' }], value: config?.cadence ?? 'workday' },
+          { name: 'first', label: 'Lượt đầu', options: [{ label: 'Lịch A', value: 'A' }, { label: 'Lịch B', value: 'B' }], value: config?.first ?? 'A' },
         ]} /></div>
         <div className="rotation-fields"><Fields fields={[
-          { name: 'a1', label: 'Ngày A · Ca 1', options, value: config?.a[0] },
-          { name: 'a2', label: 'Ngày A · Ca 2', options, value: config?.a[1] },
-          { name: 'b1', label: 'Ngày B · Ca 1', options, value: config?.b[0] },
-          { name: 'b2', label: 'Ngày B · Ca 2', options, value: config?.b[1] },
+          { name: 'a1', label: 'Lịch A · Ca 1', options, value: config?.a[0] },
+          { name: 'a2', label: 'Lịch A · Ca 2', options, value: config?.a[1] },
+          { name: 'b1', label: 'Lịch B · Ca 1', options, value: config?.b[0] },
+          { name: 'b2', label: 'Lịch B · Ca 2', options, value: config?.b[1] },
         ]} /></div>
         <fieldset className="rotation-weekdays">
           <legend>Ngày nghỉ hằng tuần</legend>
@@ -128,7 +131,7 @@ export function RotationSettings({ client, staff, today, shifts, done }: {
   const [employeeId, setEmployeeId] = useState('');
   return <details className="card section-card rotation-settings">
     <summary>Lịch lặp A/B</summary>
-    <p>Mỗi ngày đi làm có hai ca. Lịch tự bổ sung đến 30 ngày tới và bỏ qua ngày nghỉ khi tính lượt A/B.</p>
+    <p>Mỗi ngày đi làm có hai ca. Lịch tự bổ sung đến 30 ngày tới. Chế độ theo tuần đổi lượt vào thứ Hai, kể cả khi có ngày nghỉ.</p>
     <label className="field">Nhân viên lập lịch<select value={employeeId} onChange={event => setEmployeeId(event.target.value)}>
       <option value="">Chọn nhân viên</option>
       {staff.filter(user => user.enabled).map(user => <option key={user.id} value={user.id}>{user.name}</option>)}

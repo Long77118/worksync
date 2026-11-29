@@ -49,6 +49,7 @@ export const assignmentForm = z.object({
 export const rescheduleForm = z.object({ date, expected: z.string().min(1).max(1024) }).strict();
 export const rotationConfig = z.object({
   startDate: date, endDate: date.nullable(), first: z.enum(['A', 'B']), enabled: z.boolean(),
+  cadence: z.enum(['workday', 'week']).optional(),
   a: z.tuple([id, id]), b: z.tuple([id, id]),
   weekdaysOff: z.array(z.number().int().min(0).max(6)).max(7).transform(values => [...new Set(values)]),
   daysOff: z.array(date).max(1000).transform(values => [...new Set(values)].sort()),

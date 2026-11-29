@@ -36,14 +36,18 @@ export function planRotation(rotation: ShiftRotation, now: string, assignments: 
   const through = dayOffset(today, rotationHorizon);
   const weeklyOff = new Set(config.weekdaysOff);
   const daysOff = new Set(config.daysOff);
-  let workdays = workdaysBefore(config.startDate, today, weeklyOff, daysOff);
+  const weekly = config.cadence === 'week';
+  const startWeek = Date.parse(dayOffset(config.startDate, -((weekday(config.startDate) + 6) % 7)));
+  let workdays = weekly ? 0 : workdaysBefore(config.startDate, today, weeklyOff, daysOff);
+  const otherPhase = config.first === 'A' ? 'B' : 'A';
   const days = Array.from({ length: rotationHorizon + 1 }, (_, offset) => {
     const date = dayOffset(today, offset);
     const current = assignments.filter(assignment => assignment.date === date);
     const inRange = date >= config.startDate && (!config.endDate || date <= config.endDate);
     let phase: RotationPhase | null = null;
     if (config.enabled && inRange && !weeklyOff.has(weekday(date)) && !daysOff.has(date)) {
-      phase = workdays++ % 2 === 0 ? config.first : config.first === 'A' ? 'B' : 'A';
+      const turn = weekly ? Math.floor((Date.parse(date) - startWeek) / (7 * dayMs)) : workdays++;
+      phase = turn % 2 === 0 ? config.first : otherPhase;
     }
     const expected = (phase === 'A' ? config.a : phase === 'B' ? config.b : []).map((id, index) =>
       ({ ...assignmentFor(shifts[id], userId, date, index + 1), rotationId: userId }));

@@ -270,10 +270,11 @@ test('quản trị: xem trước và áp dụng hai ca A/B qua ngày nghỉ', as
   await page.goto('/#shifts');
   await page.getByText('Lịch lặp A/B', { exact: true }).click();
   await page.getByLabel('Nhân viên lập lịch').selectOption('emp1');
-  await page.getByLabel('Ngày A · Ca 1').selectOption('morning');
-  await page.getByLabel('Ngày A · Ca 2').selectOption('afternoon');
-  await page.getByLabel('Ngày B · Ca 1').selectOption('day');
-  await page.getByLabel('Ngày B · Ca 2').selectOption('overnight');
+  await expect(page.getByLabel('Chu kỳ A/B')).toHaveValue('workday');
+  await page.getByLabel('Lịch A · Ca 1').selectOption('morning');
+  await page.getByLabel('Lịch A · Ca 2').selectOption('afternoon');
+  await page.getByLabel('Lịch B · Ca 1').selectOption('day');
+  await page.getByLabel('Lịch B · Ca 2').selectOption('overnight');
   await page.getByRole('checkbox', { name: 'Chủ nhật' }).check();
   await page.getByLabel('Ngày nghỉ thêm').fill('2026-11-30');
   await page.getByRole('button', { name: 'Thêm ngày nghỉ' }).click();
@@ -287,8 +288,31 @@ test('quản trị: xem trước và áp dụng hai ca A/B qua ngày nghỉ', as
   await page.reload();
   await page.getByText('Lịch lặp A/B', { exact: true }).click();
   await page.getByLabel('Nhân viên lập lịch').selectOption('emp1');
-  await expect(page.getByLabel('Ngày B · Ca 2')).toHaveValue('overnight');
+  await expect(page.getByLabel('Lịch B · Ca 2')).toHaveValue('overnight');
   await expect(page.getByRole('button', { name: 'Bỏ ngày nghỉ 30/11/2026' })).toBeVisible();
+});
+test('quản trị: chọn và lưu chu kỳ A/B theo tuần', async ({ page }) => {
+  await page.goto('/#shifts');
+  await page.getByText('Lịch lặp A/B', { exact: true }).click();
+  await page.getByLabel('Nhân viên lập lịch').selectOption('emp1');
+  await page.getByLabel('Chu kỳ A/B').selectOption({ label: 'Theo tuần' });
+  await page.getByLabel('Lịch A · Ca 1').selectOption('morning');
+  await page.getByLabel('Lịch A · Ca 2').selectOption('afternoon');
+  await page.getByLabel('Lịch B · Ca 1').selectOption('day');
+  await page.getByLabel('Lịch B · Ca 2').selectOption('overnight');
+  await page.getByRole('checkbox', { name: 'Chủ nhật' }).check();
+  await page.getByRole('button', { name: 'Xem trước', exact: true }).click();
+  const previewDay = (date: string) => page.getByRole('row').filter({ hasText: date });
+  await expect(previewDay('28/11/2026')).toContainText('Ca sáng');
+  await expect(previewDay('30/11/2026')).toContainText('Ca đêm');
+  await expect(previewDay('01/12/2026')).toContainText('Ca đêm');
+  await expect(previewDay('07/12/2026')).toContainText('Ca sáng');
+  await page.getByRole('button', { name: 'Áp dụng lịch' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Đã áp dụng lịch' })).toBeVisible();
+  await page.reload();
+  await page.getByText('Lịch lặp A/B', { exact: true }).click();
+  await page.getByLabel('Nhân viên lập lịch').selectOption('emp1');
+  await expect(page.getByLabel('Chu kỳ A/B')).toHaveValue('week');
 });
 test('nhân viên gửi đơn xin nghỉ và thấy quyết định của quản trị', async ({ page }) => {
   await page.goto('/');

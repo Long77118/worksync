@@ -33,7 +33,8 @@ async function rotationFor(db: Reader, uid: string, config: RotationConfig, exis
   if (user?.role !== 'employee' || !user.enabled || user.deletedAt || user.deletionRequestedAt) {
     throw conflict('Chỉ lập lịch cho nhân viên đang hoạt động.');
   }
-  const rotation = { userId: uid, config, shifts, revision: crypto.randomUUID(), nextRunOn: nextRun(config, workDate(now)) };
+  const cadence = config.cadence ?? existing?.config.cadence ?? 'workday';
+  const rotation = { userId: uid, config: { ...config, cadence }, shifts, revision: crypto.randomUUID(), nextRunOn: nextRun(config, workDate(now)) };
   const conflictDay = overlappingRotationPhase(rotation);
   if (conflictDay) throw conflict('Hai ca của ngày ' + conflictDay + ' bị trùng giờ.');
   return rotation;
@@ -46,7 +47,7 @@ async function calendar(db: Reader, rotation: ShiftRotation, now: string, approv
   const keys = (days: string[]) => days.flatMap(date => assignmentSlots.map(slot => assignmentKey(uid, date, slot)));
   const near = keys([dayOffset(today, -1), ...dates, dayOffset(today, rotationHorizon + 1)]);
   const current = keys(dates);
-  const first = rotation.config.startDate < today ? rotation.config.startDate : today;
+  const first = rotation.config.cadence !== 'week' && rotation.config.startDate < today ? rotation.config.startDate : today;
   const [assignments, attendance, requests, overrides, extraDays] = await Promise.all([
     db.getMany<Assignment>(near.map(assignmentPath)),
     db.getMany<Attendance>(current.map(id => 'attendance/' + id)),

@@ -30,6 +30,7 @@ export interface Assignment {
 export type RotationPhase = 'A' | 'B';
 export interface RotationConfig {
   startDate: string; endDate: string | null; first: RotationPhase; enabled: boolean;
+  cadence?: 'workday' | 'week';
   a: [string, string]; b: [string, string]; weekdaysOff: number[]; daysOff: string[];
 }
 export interface ShiftRotation {
