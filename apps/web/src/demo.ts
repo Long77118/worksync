@@ -2,12 +2,12 @@ import {
   adjustmentBaseVersion, adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, calculate, chooseAction, dayOffset, instant, matchesAttendanceTimes, missedCheckouts, overlapsAssignment,
   monthDates, recordsWithMissingOut, requestedTimesFit, workedOverlap, workDate, workDates,
 } from '../../../packages/shared/attendance';
-import { canonicalCidr, matchNetwork } from '../../../packages/shared/network';
+import { canonicalCidr, matchNetwork, replacementNetworkCidr } from '../../../packages/shared/network';
 import { lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon } from '../../../packages/shared/rotations';
 import type {
-  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, LeaveRequest, MonthlyTimesheet, Network, Role, RotationConfig, Session, Settings, Shift, ShiftRotation, User,
+  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, LeaveRequest, MonthlyTimesheet, Network, NetworkPageData, Role, RotationConfig, Session, Settings, Shift, ShiftRotation, User,
 } from '../../../packages/types';
-import { adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, leaveDecisionForm, leaveForm, networkForm, rescheduleForm, rotationConfig, rotationSaveForm } from '../../../packages/validation';
+import { adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, rescheduleForm, rotationConfig, rotationSaveForm } from '../../../packages/validation';
 import type { Call, Client } from './client';
 import { UIError } from './client';
 import { demoNotifications } from './notification-demo';
@@ -288,7 +288,7 @@ export function demoClient(): Client {
     if (collection === 'snapshot') {
       const { records, assignments } = attendanceInRange();
       const staff = data.staff.map(u => u.deletedAt ? { ...u, phone: undefined, email: undefined } : u);
-      return structuredClone({ ...data, staff, attendance: records, assignments }) as T;
+      return structuredClone({ ...data, staff, attendance: records, assignments, generatedAt: now() }) as T;
     }
     if (collection === 'audit') return data.audits.filter(row => inRange(workDate(row.at))) as T;
     if (collection === 'network' && id === 'test') return { ip: data.sourceIp, match: network() } as T;
@@ -394,8 +394,37 @@ export function demoClient(): Client {
       request.decisionReason = String(input.reason);
       request.decidedAt = now();
     } else if (collection === 'networks') {
+      if (method === 'GET' && !id) {
+        const networkHistory = data.audits.filter(row => row.action === 'network.updated' || row.action === 'network.deleted').slice(0, 100);
+        const actorIds = new Set(networkHistory.map(row => row.actor));
+        const actors = [admin, ...data.staff].filter(actor => actorIds.has(actor.id)).map(({ id, name }) => ({ id, name }));
+        const result: NetworkPageData = { networks: data.networks, sourceIp: data.sourceIp, networkHistory, actors };
+        return structuredClone(result) as T;
+      }
       const existing = id ? data.networks.find(n => n.id === id) : undefined;
       if (id && !existing) throw new UIError('Không tìm thấy mạng làm việc.');
+      const updatedAt = new Date(Math.max(Date.parse(now()), (Date.parse(existing?.updatedAt ?? '') || 0) + 1)).toISOString();
+      const duplicate = (cidr: string) => data.networks.some(n => n.id !== id && n.cidr === cidr && n.enabled);
+      const checkVersion = (expected: string) => {
+        if (existing?.updatedAt !== expected) throw new UIError('Mạng này vừa được chỉnh sửa. Hãy mở lại hộp thoại.');
+      };
+      if (operation === 'current-ip' && existing) {
+        const cidr = replacementNetworkCidr(data.sourceIp ?? '', existing.cidr);
+        if (!cidr) throw new UIError('Không nhận được IP từ Cloudflare. Hãy kiểm tra lại kết nối.');
+        if (method === 'GET') return structuredClone({ network: existing, cidr }) as T;
+        const parsed = networkIpUpdate.safeParse(input);
+        if (!parsed.success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
+        checkVersion(parsed.data.expectedUpdatedAt);
+        if (parsed.data.expectedCidr !== cidr) {
+          throw new UIError('Kết nối đã đổi sang dải IP khác. Hãy đóng hộp thoại và kiểm tra lại IP trước khi cập nhật.');
+        }
+        if (cidr === existing.cidr) return { network: existing, changed: false } as T;
+        if (existing.enabled && duplicate(cidr)) throw new UIError('Mạng này đã có trong danh sách được phép.');
+        const row = { ...existing, cidr, updatedAt };
+        data.networks = data.networks.map(n => n.id === id ? row : n);
+        addAudit('network.updated', row.id, row.name + ' ' + existing.cidr + ' → ' + row.cidr);
+        return { network: row, changed: true } as T;
+      }
       if (method === 'DELETE' && existing) {
         data.networks = data.networks.filter(n => n.id !== existing.id);
         addAudit('network.deleted', existing.id, 'Đã xóa ' + existing.name + ' (' + existing.cidr + ').');
@@ -403,15 +432,16 @@ export function demoClient(): Client {
       }
       const parsed = networkForm.safeParse(input);
       if (!parsed.success) throw new UIError('Kiểm tra lại tên mạng và địa chỉ đã nhập.');
+      if (existing && parsed.data.expectedUpdatedAt) checkVersion(parsed.data.expectedUpdatedAt);
       const cidr = canonicalCidr(parsed.data.cidr || data.sourceIp || '', parsed.data.cidr ? 128 : 64);
       if (!cidr) throw new UIError('Nhập địa chỉ IPv4, IPv6 hoặc CIDR hợp lệ.');
       if (parsed.data.expectedCidr && parsed.data.expectedCidr !== cidr) {
         throw new UIError('Kết nối đã đổi sang dải IP khác. Hãy đóng hộp thoại và kiểm tra lại kết nối trước khi đăng ký.');
       }
       if (!existing && data.networks.length >= 100) throw new UIError('Đã đạt giới hạn 100 mạng làm việc.');
-      if (parsed.data.enabled && data.networks.some(n => n.id !== id && n.cidr === cidr && n.enabled)) throw new UIError('Mạng này đã có trong danh sách được phép.');
-      const row: Network = { name: parsed.data.name, enabled: parsed.data.enabled, cidr, id: id ?? createId(), updatedAt: now() };
-      data.networks = [...data.networks.filter(x => x.id !== row.id), row];
+      if (parsed.data.enabled && duplicate(cidr)) throw new UIError('Mạng này đã có trong danh sách được phép.');
+      const row: Network = { name: parsed.data.name, enabled: parsed.data.enabled, cidr, id: id ?? createId(), updatedAt };
+      data.networks = existing ? data.networks.map(n => n.id === id ? row : n) : [...data.networks, row];
       addAudit('network.updated', row.id, row.name + ' ' + row.cidr);
       return { network: row, currentNetwork: matchNetwork(data.sourceIp, [row]) } as T;
     } else if (collection === 'shifts') {

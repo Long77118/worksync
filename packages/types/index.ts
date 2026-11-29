@@ -18,6 +18,12 @@ export interface DeviceView {
 export interface Network {
   id: string; name: string; cidr: string; enabled: boolean; updatedAt: string;
 }
+export interface NetworkPageData {
+  networks: Network[]; sourceIp: string | null; networkHistory: Audit[]; actors: Pick<User, 'id' | 'name'>[];
+}
+export interface NetworkIpPreview {
+  network: Network; cidr: string;
+}
 export interface Shift {
   id: string; name: string; start: string; end: string; graceMinutes: number;
 }
@@ -83,6 +89,7 @@ export interface Dashboard {
 export interface AdminSnapshot extends Dashboard {
   sourceIp: string | null;
   networkHistory?: Audit[];
+  generatedAt?: string;
 }
 export interface MonthlyTimesheet {
   month: string;

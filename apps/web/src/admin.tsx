@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, Download, Pencil, Plus, Search, ShieldCheck, Trash2, Wifi, X } from 'lucide-react';
 import type {
-  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, LeaveRequest, Network, PasswordResetResult, Session, Shift, User,
+  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, LeaveRequest, Network, NetworkIpPreview, NetworkPageData, PasswordResetResult, Session, Shift, User,
 } from '../../../packages/types';
 import { employeePasswordMin, normalizePhone, passwordMax } from '../../../packages/shared/accounts';
 import { adjustmentBaseVersion, assignmentSlots, dayOffset, duration, monthDates, workDate } from '../../../packages/shared/attendance';
@@ -130,11 +130,17 @@ function DeviceList({ client, data, open, navigate }: Props) {
     </EditSection>
   </>;
 }
-function Networks({ client, data, open, notify }: Props) {
-  const [probe, setProbe] = useState<{ snapshot: AdminSnapshot; ip: string | null; match: Network | null }>();
+export function Networks({ client, data, open, notify }: Pick<Props, 'client' | 'open' | 'notify'> & { data: NetworkPageData }) {
+  const [probe, setProbe] = useState<{ snapshot: NetworkPageData; ip: string | null; match: Network | null }>();
   const [checking, setChecking] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const current = probe?.snapshot === data ? probe : { ip: data.sourceIp, match: matchNetwork(data.sourceIp, data.networks) };
   const currentCidr = current.ip && canonicalCidr(current.ip, 64);
+  const actors = new Map(data.actors.map(actor => [actor.id, actor.name]));
   const change = (network?: Network, useCurrent = false) => open({
     title: network ? 'Chỉnh sửa mạng' : useCurrent ? 'Đăng ký mạng hiện tại' : 'Thêm mạng làm việc',
     note: useCurrent ? 'Dải dự kiến ' + currentCidr + '. Hãy dùng kết nối bạn muốn cho phép. Máy chủ kiểm tra lại IP qua Cloudflare khi lưu.'
@@ -144,7 +150,7 @@ function Networks({ client, data, open, notify }: Props) {
       { name: 'enabled', label: 'Cho phép chấm công từ mạng này', type: 'checkbox', value: network?.enabled ?? true }],
     run: async form => {
       const input = { name: asText(form, 'name'), cidr: useCurrent ? '' : asText(form, 'cidr'), enabled: form.has('enabled'),
-        expectedCidr: useCurrent ? currentCidr || undefined : undefined };
+        expectedCidr: useCurrent ? currentCidr || undefined : undefined, expectedUpdatedAt: network?.updatedAt };
       await client.call('/admin/networks' + (network ? '/' + network.id : ''), network ? 'PUT' : 'POST', input);
     },
   });
@@ -157,10 +163,42 @@ function Networks({ client, data, open, notify }: Props) {
     setChecking(true);
     try {
       const result = await client.call<{ ip: string | null; match: Network | null }>('/admin/network/test');
-      setProbe({ snapshot: data, ...result });
-      notify(result.match ? 'Kết nối được phép qua ' + result.match.name + '.' : 'Kết nối hiện tại chưa được cấp quyền.', !result.match);
-    } catch (error) { notify(errorText(error), true); }
-    finally { setChecking(false); }
+      if (mounted.current) {
+        setProbe({ snapshot: data, ...result });
+        notify(result.match ? 'Kết nối được phép qua ' + result.match.name + '.' : 'Kết nối hiện tại chưa được cấp quyền.', !result.match);
+      }
+    } catch (error) { if (mounted.current) notify(errorText(error), true); }
+    finally { if (mounted.current) setChecking(false); }
+  }
+  async function updateFromConnection(id: string) {
+    setChecking(true);
+    const path = '/admin/networks/' + id + '/current-ip';
+    try {
+      const { network, cidr } = await client.call<NetworkIpPreview>(path);
+      if (!mounted.current) return;
+      if (network.cidr === cidr) {
+        notify('Mạng ' + network.name + ' đã dùng dải IP hiện tại.');
+        return;
+      }
+      const familyChanged = network.cidr.includes(':') !== cidr.includes(':');
+      open({
+        title: 'Cập nhật theo IP hiện tại',
+        submit: familyChanged ? 'Xác nhận đổi loại IP' : 'Cập nhật IP',
+        success: 'Đã cập nhật IP cho ' + network.name + '.',
+        fields: [],
+        note: 'Mạng ' + network.name + ' sẽ dùng IP của kết nối bạn đang mở WorkSync.',
+        preview: () => <div className="network-ip-preview">
+          <p>Đang lưu <code>{network.cidr}</code></p>
+          <p>Dải IP mới <code>{cidr}</code></p>
+          {familyChanged && <Notice>Đang đổi giữa IPv4 và IPv6. Thiết bị chỉ có dải IP cũ có thể mất quyền chấm công qua mục này.</Notice>}
+          {!network.enabled && <Notice>Mạng này đang tắt.</Notice>}
+        </div>,
+        run: async () => {
+          await client.call(path, 'PUT', { expectedCidr: cidr, expectedUpdatedAt: network.updatedAt });
+        },
+      });
+    } catch (error) { if (mounted.current) notify(errorText(error), true); }
+    finally { if (mounted.current) setChecking(false); }
   }
   return <>
     <PageTitle title="Mạng làm việc" subtitle="Cấu hình các kết nối Internet được phép chấm công."><button className="button primary" onClick={() => change()}><Plus size={17} /> Thêm mạng</button></PageTitle>
@@ -172,13 +210,15 @@ function Networks({ client, data, open, notify }: Props) {
     {!data.networks.some(n => n.enabled) && <Notice>Chưa có mạng làm việc đang bật. Nhân viên cần ít nhất một mạng được bật để chấm công.</Notice>}
     <EditSection title="Danh sách mạng"><Table mobileCards headers={['Tên mạng', 'IP / CIDR', 'Trạng thái', 'Cập nhật', 'Thao tác']} rows={data.networks.map(n => ({
       key: n.id, cells: [<b>{n.name}</b>, <code>{n.cidr}</code>, <Badge tone={n.enabled ? 'green' : 'gray'}>{n.enabled ? 'Đang bật' : 'Đã tắt'}</Badge>,
-        dd(n.updatedAt), <div className="inline-actions">
+        dd(n.updatedAt), <div className="inline-actions network-row-actions">
+          <button className="button button-sm" disabled={checking} aria-label={'Cập nhật theo IP hiện tại cho ' + n.name}
+            onClick={() => void updateFromConnection(n.id)}>Cập nhật theo IP hiện tại</button>
           {editButton('Sửa mạng ' + n.name, () => change(n))}
           {deleteButton('Xóa mạng ' + n.name, () => remove(n))}
         </div>],
     }))} /></EditSection>
-    <EditSection title="Lịch sử thay đổi mạng"><Table mobileCards headers={['Thời gian', 'Người thao tác', 'Thay đổi']} rows={(data.networkHistory ?? data.audits.filter(a => a.action.startsWith('network'))).map(a => ({
-      key: a.id, cells: [dd(a.at) + ' ' + hm(a.at), personName(data.staff, a.actor), a.detail || 'Cập nhật cấu hình'],
+    <EditSection title="Lịch sử thay đổi mạng"><Table mobileCards headers={['Thời gian', 'Người thao tác', 'Thay đổi']} rows={data.networkHistory.map(a => ({
+      key: a.id, cells: [dd(a.at) + ' ' + hm(a.at), actors.get(a.actor) ?? a.actor, a.detail || 'Cập nhật cấu hình'],
     }))} /></EditSection>
   </>;
 }
@@ -534,7 +574,6 @@ export function AdminPage(props: Props) {
   if (page === 'overview') return <Overview snapshot={data} session={session} navigate={navigate} />;
   if (page === 'employees') return <EmployeeList {...props} />;
   if (page === 'devices') return <DeviceList {...props} />;
-  if (page === 'networks') return <Networks {...props} />;
   if (page === 'shifts') return <Shifts {...props} />;
   if (page === 'attendance' || page === 'timesheet') return <AttendancePage {...props} key={page} />;
   if (page === 'approvals') return <Approvals {...props} />;

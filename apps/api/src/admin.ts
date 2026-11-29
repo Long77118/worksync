@@ -1,10 +1,11 @@
 import type { z } from 'zod';
 import type {
-  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, LeaveRequest, MonthlyTimesheet, Settings, Shift, User,
+  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, LeaveRequest, MonthlyTimesheet, Network, NetworkIpPreview, NetworkPageData, Settings, Shift, User,
 } from '../../../packages/types';
 import { employeeAuthEmail } from '../../../packages/shared/accounts';
+import { replacementNetworkCidr } from '../../../packages/shared/network';
 import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentSlots, calculate, dayOffset, instant, matchesAttendanceTimes, monthDates, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
-import type { adminAdjustmentForm, assignmentForm, attendanceDeleteForm, decisionForm, employeeForm, employeeUpdate, networkForm, rescheduleForm, shiftForm } from '../../../packages/validation';
+import type { adminAdjustmentForm, assignmentForm, attendanceDeleteForm, decisionForm, employeeForm, employeeUpdate, networkForm, networkIpUpdate, rescheduleForm, shiftForm } from '../../../packages/validation';
 import { audit, currentActor, dated, datedWork, defaultSettings, requireSeparateWorkedTime, settingsPath } from './records';
 import { changeAccount, createAccount, lookupAccount, type Actor } from './identity';
 import { deviceRequestPath, deviceView, retire } from './device';
@@ -28,11 +29,24 @@ const publicUser = ({ id, name, email, phone, role, enabled, team, createdAt, de
 const networkHistoryFor = (db: Database, action: string) =>
   db.query<Audit>('auditLogs', { filters: [eq('action', action)], order: { field: 'at', descending: true }, limit: 100 });
 
+async function networkHistory(db: Database) {
+  const [updates, deletions] = await Promise.all([networkHistoryFor(db, 'network.updated'), networkHistoryFor(db, 'network.deleted')]);
+  return [...updates, ...deletions].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100);
+}
+
+export async function networkPage(db: Database, sourceIp: string | null): Promise<NetworkPageData> {
+  const [networks, history] = await Promise.all([networkPolicy(db), networkHistory(db)]);
+  const ids = [...new Set(history.map(row => row.actor))];
+  const users = ids.length ? await db.getMany<User>(ids.map(userPath)) : [];
+  return { networks, sourceIp, networkHistory: history, actors: users.flatMap(user => user ? [{ id: user.id, name: user.name }] : []) };
+}
+
 export async function snapshot(db: Database, range: { from: string; to: string }, sourceIp: string | null): Promise<AdminSnapshot> {
+  const generatedAt = iso();
   const [users, work, recentDevices, recentDeviceRequests, recentAttendanceRequests, audits, networks, shifts, settings,
-    activeDevices, pendingDevices, pendingDeviceRequests, pendingAttendanceRequests, networkEdits, networkDeletions,
+    activeDevices, pendingDevices, pendingDeviceRequests, pendingAttendanceRequests, history,
     pendingLeaveRequests, recentLeaveRequests] = await Promise.all([
-    db.query<User>('users'), datedWork(db, range),
+    db.query<User>('users'), datedWork(db, range, undefined, generatedAt),
     db.query<Device>('devices', { order: { field: 'createdAt', descending: true }, limit: 350 }),
     db.query<DeviceRequest>('deviceRequests', { order: { field: 'createdAt', descending: true }, limit: 250 }),
     db.query<AttendanceRequest>('attendanceRequests', { order: { field: 'createdAt', descending: true }, limit: 250 }),
@@ -42,7 +56,7 @@ export async function snapshot(db: Database, range: { from: string; to: string }
     db.query<Device>('devices', { filters: [eq('state', 'pending')] }),
     db.query<DeviceRequest>('deviceRequests', { filters: [eq('status', 'pending')] }),
     db.query<AttendanceRequest>('attendanceRequests', { filters: [eq('status', 'pending')] }),
-    networkHistoryFor(db, 'network.updated'), networkHistoryFor(db, 'network.deleted'),
+    networkHistory(db),
     db.query<LeaveRequest>(leaveCollection, { filters: [eq('status', 'pending')] }),
     db.query<LeaveRequest>(leaveCollection, { order: { field: 'createdAt', descending: true }, limit: 100 }),
   ]);
@@ -54,7 +68,7 @@ export async function snapshot(db: Database, range: { from: string; to: string }
     attendanceRequests: unique(pendingAttendanceRequests, recentAttendanceRequests),
     leaveRequests: unique(pendingLeaveRequests, recentLeaveRequests),
     audits, networks, shifts, settings: settings ?? defaultSettings, sourceIp,
-    networkHistory: [...networkEdits, ...networkDeletions].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100),
+    networkHistory: history, generatedAt,
   };
 }
 export async function monthlyTimesheet(db: Database, month: string): Promise<MonthlyTimesheet> {
@@ -248,6 +262,52 @@ export async function revokeDevice(db: Database, actor: Actor, id: string, reaso
   });
 }
 
+function checkNetworkVersion(previous: Network, expectedUpdatedAt: string) {
+  if (previous.updatedAt !== expectedUpdatedAt) {
+    throw conflict('Mạng này vừa được chỉnh sửa. Hãy đóng hộp thoại và mở lại để kiểm tra cấu hình mới.');
+  }
+}
+
+function writeNetwork(tx: Transaction, actor: Actor, networks: Network[], row: Omit<Network, 'updatedAt'>, previous?: Network) {
+  if (row.enabled && networks.some(n => n.id !== row.id && n.cidr === row.cidr && n.enabled)) {
+    throw conflict('Mạng này đã có trong danh sách được phép.');
+  }
+  const updatedAt = new Date(Math.max(Date.now(), (Date.parse(previous?.updatedAt ?? '') || 0) + 1)).toISOString();
+  const updated = { ...row, updatedAt };
+  const next = previous ? networks.map(n => n.id === row.id ? updated : n) : [...networks, updated];
+  tx.set(NETWORK_PATH, { networks: next });
+  const label = (n: Network) => n.name + ' ' + n.cidr + ' ' + (n.enabled ? 'bật' : 'tắt');
+  audit(tx, actor.user.id, 'network.updated', row.id, previous ? label(previous) + ' → ' + label(updated) : label(updated));
+  return updated;
+}
+
+function currentCidrFor(network: Network, source: string | null) {
+  const cidr = source && replacementNetworkCidr(source, network.cidr);
+  if (!cidr) throw new AppError(400, 'NETWORK_SOURCE', 'Không nhận được IP từ Cloudflare. Hãy kiểm tra lại kết nối.');
+  return cidr;
+}
+
+export async function previewNetworkIp(db: Database, id: string, source: string | null): Promise<NetworkIpPreview> {
+  const network = must((await networkPolicy(db)).find(n => n.id === id), 'Không tìm thấy mạng làm việc.');
+  return { network, cidr: currentCidrFor(network, source) };
+}
+
+export function updateNetworkIp(db: Database, actor: Actor, id: string, input: z.infer<typeof networkIpUpdate>, source: string | null) {
+  return db.transaction(async tx => {
+    await currentActor(tx, actor, true);
+    const networks = await networkPolicy(tx);
+    const previous = must(networks.find(n => n.id === id), 'Không tìm thấy mạng làm việc.');
+    checkNetworkVersion(previous, input.expectedUpdatedAt);
+    const cidr = currentCidrFor(previous, source);
+    if (cidr !== input.expectedCidr) {
+      throw conflict('Kết nối đã đổi sang dải IP khác. Hãy đóng hộp thoại và kiểm tra lại IP trước khi cập nhật.');
+    }
+    if (cidr === previous.cidr) return { network: previous, changed: false };
+    const network = writeNetwork(tx, actor, networks, { ...previous, cidr }, previous);
+    return { network, changed: true };
+  });
+}
+
 export async function saveNetwork(db: Database, actor: Actor, input: z.infer<typeof networkForm>, source: string | null, existingId?: string) {
   const id = existingId ?? crypto.randomUUID();
   const cidr = input.cidr
@@ -261,13 +321,10 @@ export async function saveNetwork(db: Database, actor: Actor, input: z.infer<typ
     const networks = await networkPolicy(tx);
     const previous = networks.find(n => n.id === id);
     if (existingId) must(previous, 'Không tìm thấy mạng làm việc.');
+    if (previous && input.expectedUpdatedAt) checkNetworkVersion(previous, input.expectedUpdatedAt);
     if (!previous && networks.length >= 100) throw conflict('Đã đạt giới hạn 100 mạng làm việc.');
-    if (input.enabled && networks.some(n => n.id !== id && n.cidr === cidr && n.enabled)) throw conflict('Mạng này đã có trong danh sách được phép.');
-    const row = { id, name: input.name, cidr, enabled: input.enabled, updatedAt: iso() };
-    tx.set(NETWORK_PATH, { networks: [...networks.filter(n => n.id !== id), row] });
-    audit(tx, actor.user.id, 'network.updated', id,
-      [previous ? previous.name + ' ' + previous.cidr + ' ' + (previous.enabled ? 'bật' : 'tắt') : '', row.name + ' ' + row.cidr + ' ' + (row.enabled ? 'bật' : 'tắt')].filter(Boolean).join(' → '));
-    return { network: row, currentNetwork: matchNetwork(source, [row]) };
+    const network = writeNetwork(tx, actor, networks, { id, name: input.name, cidr, enabled: input.enabled }, previous);
+    return { network, currentNetwork: matchNetwork(source, [network]) };
   });
 }
 export function removeNetwork(db: Database, actor: Actor, id: string) {

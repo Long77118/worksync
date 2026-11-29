@@ -165,6 +165,37 @@ test('mạng làm việc: đăng ký IPv6 hiện tại và kiểm tra từ góc 
   await page.getByRole('button', { name: 'Chế độ demo' }).click();
   await expect(page.getByRole('button', { name: 'Chấm công ra ca' })).toBeEnabled();
 });
+test('mạng làm việc: xem trước và cập nhật IP trên đúng mục đã đăng ký', async ({ page }) => {
+  await page.goto('/#networks');
+  await expect(page.getByText('203.0.113.24 · Văn phòng chính')).toBeVisible();
+  const dialog = page.getByRole('dialog');
+  await page.getByRole('button', { name: 'Sửa mạng Văn phòng chính' }).click();
+  await dialog.getByRole('button', { name: 'Lưu thay đổi' }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.evaluate(() => {
+    const key = 'ws:demo:v1';
+    const data = JSON.parse(sessionStorage.getItem(key)!);
+    data.sourceIp = '2001:db8:51:2:abcd::22';
+    sessionStorage.setItem(key, JSON.stringify(data));
+  });
+  await page.reload();
+  const update = page.getByRole('button', { name: 'Cập nhật theo IP hiện tại cho Văn phòng chính' });
+  await update.click();
+  await expect(dialog).toContainText('203.0.113.24/32');
+  await expect(dialog).toContainText('2001:db8:51:2::/64');
+  await expect(dialog).toContainText('Đang đổi giữa IPv4 và IPv6');
+  await expect(page.getByText('2001:db8:51:2:abcd::22 · Chưa được cấp quyền')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Hủy', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await update.click();
+  await dialog.getByRole('button', { name: 'Xác nhận đổi loại IP' }).click();
+  await expect(page.getByText('2001:db8:51:2:abcd::22 · Văn phòng chính')).toBeVisible();
+  await expect(update).toHaveCount(1);
+  await expect(page.getByText('Văn phòng chính 203.0.113.24/32 → 2001:db8:51:2::/64')).toBeVisible();
+  await update.click();
+  await expect(page.getByText('Mạng Văn phòng chính đã dùng dải IP hiện tại.')).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+});
 test('nhân viên: xem tổng giờ và chọn điều chỉnh đúng ca trong cùng ngày', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Chế độ demo' }).click();

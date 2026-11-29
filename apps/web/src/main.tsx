@@ -12,10 +12,10 @@ import '@fontsource/be-vietnam-pro/700.css';
 import './style.css';
 import './employee.css';
 import { errorText, loadClient, type Client, UIError } from './client';
-import { AdminPage, adminTitle } from './admin';
+import { AdminPage, Networks, adminTitle } from './admin';
 import { EmployeePage, employeeTitle } from './employee';
 import { Avatar, Brand, Loading, Modal, Notice, queryDays, rangeFor, Toast, type ModalContent } from './ui';
-import type { AdminSnapshot, EmployeeHome, Session } from '../../../packages/types';
+import type { AdminSnapshot, EmployeeHome, NetworkPageData, Session } from '../../../packages/types';
 
 type Nav = { title: string; links: [string, LucideIcon][] };
 const adminNav: Nav[] = [
@@ -79,12 +79,14 @@ function App() {
   const [signed, setSigned] = useState<boolean>();
   const [session, setSession] = useState<Session>();
   const [data, setData] = useState<AdminSnapshot>();
+  const [networkData, setNetworkData] = useState<NetworkPageData>();
   const [home, setHome] = useState<EmployeeHome | null>(null);
   const [range, setRange] = useState<{ from: string; to: string }>();
   const [page, setPage] = useState(() => location.hash.slice(1));
   const [theme, setTheme] = useState(storedTheme);
   const [online, setOnline] = useState(navigator.onLine);
-  const [version, setVersion] = useState(0);
+  const [sessionVersion, setSessionVersion] = useState(0);
+  const [networkVersion, setNetworkVersion] = useState(0);
   const [error, setError] = useState('');
   const [modal, setModal] = useState<ModalContent>();
   const [toast, setToast] = useState<{ message: string; error: boolean }>();
@@ -92,8 +94,23 @@ function App() {
   const drawerDialog = useRef<HTMLDialogElement>(null);
   const drawerTrigger = useRef<HTMLButtonElement>(null);
   const [account, setAccount] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const refresh = useCallback(() => setVersion(v => v + 1), []);
+  const [sessionLoading, setSessionLoading] = useState(false);
+  const [pageLoading, setPageLoading] = useState(false);
+  const loading = sessionLoading || pageLoading;
+  const isNetworkPage = session?.user.role === 'admin' && page === 'networks';
+  const dataRange = isNetworkPage ? undefined : range;
+  const reloadSession = useCallback(() => setSessionVersion(v => v + 1), []);
+  const refresh = useCallback(() => {
+    if (isNetworkPage) setNetworkVersion(v => v + 1);
+    else reloadSession();
+  }, [isNetworkPage, reloadSession]);
+  const handleLoadError = useCallback((e: unknown) => {
+    if (e instanceof UIError && e.code === 'DEVICE_REQUIRED') { reloadSession(); return; }
+    if (e instanceof UIError && (e.code === 'FORBIDDEN' || e.code === 'SIGN_IN')) {
+      setData(undefined); setNetworkData(undefined); setHome(null); setSession(undefined); setModal(undefined);
+    }
+    setError(errorText(e));
+  }, [reloadSession]);
   const closeToast = useCallback(() => setToast(undefined), []);
   const notify = useCallback((message: string, error = false) => setToast({ message, error }), []);
   useEffect(() => {
@@ -119,8 +136,9 @@ function App() {
     return () => { alive = false; };
   }, []);
   useEffect(() => client?.watch(value => {
-    setSigned(value); setSession(undefined); setHome(null); setData(undefined); setRange(undefined); setError(''); setAccount(false); refresh();
-  }), [client, refresh]);
+    setSigned(value); setSession(undefined); setHome(null); setData(undefined); setNetworkData(undefined); setRange(undefined);
+    setError(''); setAccount(false); setModal(undefined); reloadSession();
+  }), [client, reloadSession]);
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
     const apply = () => {
@@ -142,32 +160,41 @@ function App() {
     };
   }, [refresh]);
   useEffect(() => {
-    if (!signed || !client) return;
+    if (!signed || !client) { setSessionLoading(false); return; }
     let alive = true;
-    setLoading(true);
+    setSessionLoading(true);
+    void client.call<Session>('/session').then(current => {
+      if (alive) { setSession(current); setError(''); }
+    }).catch(e => {
+      if (alive) handleLoadError(e);
+    }).finally(() => {
+      if (alive) setSessionLoading(false);
+    });
+    return () => { alive = false; };
+  }, [sessionVersion, client, signed, handleLoadError]);
+  useEffect(() => {
+    if (!session || !client) { setPageLoading(false); return; }
+    let alive = true;
+    setPageLoading(true);
+    setError('');
     void (async () => {
       try {
-        const current = await client.call<Session>('/session');
-        if (!alive) return;
-        setSession(current); setError('');
-        if (current.user.role === 'admin') {
-          const result = await client.call<AdminSnapshot>('/admin/snapshot?' + queryDays(range ?? rangeFor(current.now)));
+        if (isNetworkPage) {
+          const result = await client.call<NetworkPageData>('/admin/networks');
+          if (alive) setNetworkData(result);
+        } else if (session.user.role === 'admin') {
+          const result = await client.call<AdminSnapshot>('/admin/snapshot?' + queryDays(dataRange ?? rangeFor(session.now)));
           if (alive) setData(result);
-        } else if (current.deviceAccess) {
+        } else if (session.deviceAccess) {
           const result = await client.call<EmployeeHome>('/employee/home');
           if (alive) setHome(result);
         } else setHome(null);
       } catch (e) {
-        if (!alive) return;
-        if (e instanceof UIError && e.code === 'DEVICE_REQUIRED') { refresh(); return; }
-        if (e instanceof UIError && (e.code === 'FORBIDDEN' || e.code === 'SIGN_IN')) {
-          setData(undefined); setHome(null); setSession(undefined);
-        }
-        setError(errorText(e));
-      } finally { if (alive) setLoading(false); }
+        if (alive) handleLoadError(e);
+      } finally { if (alive) setPageLoading(false); }
     })();
     return () => { alive = false; };
-  }, [version, client, signed, range, refresh]);
+  }, [client, session, isNetworkPage, dataRange, networkVersion, handleLoadError]);
   function navigate(next: string) {
     if (next !== page && ['overview', 'attendance', 'timesheet', 'shifts'].includes(next)) setRange(undefined);
     if (page !== next) { location.hash = next; setPage(next); window.scrollTo(0, 0); }
@@ -237,7 +264,9 @@ function App() {
           {!online && admin && <Notice>Mất Internet. Dữ liệu hiển thị là lần tải gần nhất.</Notice>}
           {error && <Notice>{error} <button className="link-button" onClick={refresh}>Thử lại</button></Notice>}
           <div key={active} className="page-stack">
-            {admin && active !== 'profile' ? data ? <AdminPage page={active} client={client} data={data} session={session} refresh={refresh}
+            {isNetworkPage ? networkData ? <Networks client={client} data={networkData} open={setModal} notify={notify} /> : !error && <Loading />
+              : admin && active !== 'profile' ? data ? <AdminPage page={active} client={client} data={data}
+              session={data.generatedAt ? { ...session, now: data.generatedAt } : session} refresh={refresh}
               navigate={navigate} open={setModal} notify={notify} range={range ?? rangeFor(session.now)} setRange={setRange} loading={loading} /> : !error && <Loading />
               : <EmployeePage page={active} client={client} session={session} home={home} online={online} navigate={navigate} refresh={refresh} refreshing={loading}
                 open={setModal} notify={notify} theme={theme} setTheme={setTheme} />}

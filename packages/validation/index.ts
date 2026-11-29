@@ -56,8 +56,13 @@ export const rotationConfig = z.object({
 }).strict().refine(config => (!config.endDate || config.endDate >= config.startDate) && config.weekdaysOff.length < 7);
 export const rotationSaveForm = z.object({ config: rotationConfig, expectedRevision: z.uuid().nullable() }).strict();
 const cidrInput = z.string().trim().max(80);
-export const networkForm = z.object({ name: text(), cidr: cidrInput, enabled: z.boolean(), expectedCidr: cidrInput.min(1).optional() })
+const networkVersion = z.iso.datetime();
+export const networkForm = z.object({
+  name: text(), cidr: cidrInput, enabled: z.boolean(), expectedCidr: cidrInput.min(1).optional(),
+  expectedUpdatedAt: networkVersion.optional(),
+})
   .strict().refine(row => !row.expectedCidr || !row.cidr);
+export const networkIpUpdate = z.object({ expectedCidr: cidrInput.min(1), expectedUpdatedAt: networkVersion }).strict();
 const attendanceTimes = z.object({
   checkIn: z.iso.datetime({ precision: 3 }), checkOut: z.iso.datetime({ precision: 3 }).nullable(),
 }).strict();

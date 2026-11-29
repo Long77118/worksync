@@ -422,6 +422,72 @@ describe('Đăng ký IP hiện tại', () => {
     expect(await db.get('authChallenges/' + key)).not.toHaveProperty('usedAt');
   });
 });
+describe('Cập nhật IP cho mạng đã đăng ký', () => {
+  const endpoint = '/admin/networks/office/current-ip';
+  const update = (expectedCidr: string, expectedUpdatedAt = now) =>
+    api(endpoint, { as: 'adm', method: 'PUT', data: { expectedCidr, expectedUpdatedAt } });
+
+  it('thay IPv4 trên cùng mục, giữ thứ tự và chỉ tải dữ liệu mạng khi mở trang', async () => {
+    db.data.set('networkPolicies/workplace', { networks: [
+      { id: 'office', name: 'Văn phòng', cidr: '203.0.113.0/24', enabled: true, updatedAt: now },
+      { id: 'backup', name: 'Dự phòng', cidr: '198.51.100.0/24', enabled: true, updatedAt: now },
+    ] });
+    env.DEV_SOURCE_IP = '198.51.100.25';
+    const response = await api(endpoint, { as: 'adm' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ network: { id: 'office', cidr: '203.0.113.0/24', updatedAt: now }, cidr: '198.51.100.25/32' });
+    expect(await db.query('auditLogs')).toHaveLength(0);
+    expect((await update('198.51.100.25/32')).status).toBe(200);
+    const query = vi.spyOn(db, 'query');
+    const page = await api('/admin/networks', { as: 'adm' });
+    expect(page.status).toBe(200);
+    expect(await page.json()).toMatchObject({
+      networks: [{ id: 'office', name: 'Văn phòng', cidr: '198.51.100.25/32', enabled: true }, { id: 'backup' }],
+      sourceIp: env.DEV_SOURCE_IP,
+      networkHistory: [{ actor: 'adm', target: 'office', detail: 'Văn phòng 203.0.113.0/24 bật → Văn phòng 198.51.100.25/32 bật' }],
+      actors: [{ id: 'adm', name: 'Minh' }],
+    });
+    expect(query.mock.calls.map(([collection]) => collection)).toEqual(['auditLogs', 'auditLogs']);
+    expect(await (await api('/admin/network/test', { as: 'adm' })).json()).toMatchObject({ match: { id: 'office' } });
+  });
+
+  it('giữ tiền tố IPv6 và trạng thái tắt, bỏ qua ghi trùng IP', async () => {
+    db.data.set('networkPolicies/workplace', { networks: [
+      { id: 'office', name: 'Văn phòng', cidr: '2001:db8:51:1::55/128', enabled: false, updatedAt: now },
+    ] });
+    env.DEV_SOURCE_IP = '2001:db8:51:2:abcd::22';
+    expect(await (await api(endpoint, { as: 'adm' })).json()).toMatchObject({ cidr: '2001:db8:51:2:abcd::22/128' });
+    const saved = await (await update('2001:db8:51:2:abcd::22/128')).json();
+    expect(saved).toMatchObject({ changed: true, network: { enabled: false, cidr: '2001:db8:51:2:abcd::22/128' } });
+    expect(await (await update(saved.network.cidr, saved.network.updatedAt)).json()).toEqual({ changed: false, network: saved.network });
+    expect(await db.query('auditLogs')).toHaveLength(1);
+  });
+
+  it('từ chối kết nối đổi dải, mục đã sửa và yêu cầu của nhân viên', async () => {
+    expect((await api('/admin/networks')).status).toBe(403);
+    expect((await api(endpoint)).status).toBe(403);
+    expect((await api(endpoint, { method: 'PUT', data: { expectedCidr: '203.0.113.15/32', expectedUpdatedAt: now } })).status).toBe(403);
+    expect((await update('203.0.113.18/32')).status).toBe(409);
+    env.DEV_SOURCE_IP = '';
+    expect((await api(endpoint, { as: 'adm' })).status).toBe(400);
+    env.DEV_SOURCE_IP = '203.0.113.15';
+    const edit = await api('/admin/networks/office', { as: 'adm', method: 'PUT',
+      data: { name: 'Cơ sở mới', cidr: '203.0.113.0/24', enabled: false, expectedUpdatedAt: now } });
+    expect(edit.status).toBe(200);
+    expect((await update('203.0.113.15/32')).status).toBe(409);
+    expect(await db.get('networkPolicies/workplace')).toMatchObject({ networks: [{ name: 'Cơ sở mới', cidr: '203.0.113.0/24', enabled: false }] });
+    expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'network.updated' }] })).toHaveLength(1);
+  });
+
+  it('từ chối dải đã được một mục khác bật', async () => {
+    const add = await api('/admin/networks', { as: 'adm', data: { name: 'Mạng thứ hai', enabled: true, cidr: '203.0.113.15' } });
+    expect(add.status).toBe(201);
+    const response = await update('203.0.113.15/32');
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { message: 'Mạng này đã có trong danh sách được phép.' } });
+    expect(await db.query('auditLogs')).toHaveLength(1);
+  });
+});
 describe('Thông báo nhắc chấm công', () => {
   const installation = '2a43b7eb-ec5d-44de-8521-06196d3c1fef';
   const subscription = { endpoint: 'https://fcm.googleapis.com/fcm/send/test', expirationTime: null,

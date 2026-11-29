@@ -10,9 +10,9 @@ import { approved, proof, punch, punchOptions, register, registrationOptions, se
 import { currentActor, audit, datedWork, workState } from './records';
 import { matchNetwork, networkPolicy, sourceIp } from './network';
 import {
-  addEmployee, assignShift, directAdjust, monthlyTimesheet, removeAssignment, removeAttendance, removeEmployee, removeNetwork, removeShift,
+  addEmployee, assignShift, directAdjust, monthlyTimesheet, networkPage, previewNetworkIp, removeAssignment, removeAttendance, removeEmployee, removeNetwork, removeShift,
   rescheduleAssignment, reviewAdjustment, reviewDevice, revokeDevice,
-  saveNetwork, saveSettings, saveShift, securityHistory, snapshot, updateEmployee,
+  saveNetwork, saveSettings, saveShift, securityHistory, snapshot, updateEmployee, updateNetworkIp,
 } from './admin';
 import { cleanup } from './maintenance';
 import { notificationRoutes } from './notification-routes';
@@ -25,7 +25,7 @@ import type { Assignment, Attendance, AttendanceRequest } from '../../../package
 import { adjustmentBaseVersion, requestedTimesFit } from '../../../packages/shared/attendance';
 import {
   action, adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, dateRange, decisionForm, employeeForm, employeePasswordReset, employeeUpdate, enrollFinish,
-  enrollOptions, id, leaveDecisionForm, leaveForm, networkForm, punchFinish, reason, rescheduleForm, rotationConfig, rotationSaveForm, settingsForm, shiftForm,
+  enrollOptions, id, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, punchFinish, reason, rescheduleForm, rotationConfig, rotationSaveForm, settingsForm, shiftForm,
 } from '../../../packages/validation';
 import { z } from 'zod';
 
@@ -186,6 +186,9 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
     const input = await body(c, reasonInput);
     return c.json(await revokeDevice(c.var.db, c.var.actor, param(c), input.reason));
   });
+  app.get('/v1/admin/networks', async c => c.json(await networkPage(c.var.db, c.var.ip)));
+  app.get('/v1/admin/networks/:id/current-ip', async c => c.json(await previewNetworkIp(c.var.db, param(c), c.var.ip)));
+  app.put('/v1/admin/networks/:id/current-ip', async c => c.json(await updateNetworkIp(c.var.db, c.var.actor, param(c), await body(c, networkIpUpdate), c.var.ip)));
   app.post('/v1/admin/networks', async c => c.json(await saveNetwork(c.var.db, c.var.actor, await body(c, networkForm), c.var.ip), 201));
   app.put('/v1/admin/networks/:id', async c => c.json(await saveNetwork(c.var.db, c.var.actor, await body(c, networkForm), c.var.ip, param(c))));
   app.delete('/v1/admin/networks/:id', async c => c.json(await removeNetwork(c.var.db, c.var.actor, param(c))));

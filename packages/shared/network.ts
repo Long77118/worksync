@@ -29,6 +29,14 @@ export function canonicalCidr(input: string, defaultIpv6Prefix: 64 | 128 = 128) 
   return ipaddr.fromByteArray(bytes).toString() + '/' + parsed.count;
 }
 
+export function replacementNetworkCidr(source: string, existingCidr: string) {
+  const address = parseAddress(source);
+  if (!address) return null;
+  const existing = parseCidr(existingCidr, 128);
+  const prefix = address.kind() === 'ipv4' ? 32 : existing?.address.kind() === 'ipv6' ? existing.count : 64;
+  return canonicalCidr(address.toString() + '/' + prefix);
+}
+
 export function matchNetwork(ip: string | null, networks: Network[]) {
   const address = ip && parseAddress(ip);
   if (!address) return null;
