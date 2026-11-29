@@ -3,6 +3,7 @@ import { assignmentKey, assignmentSlots, chooseAction, dayOffset, recordsWithMis
 import { checkActor, type Actor } from './identity';
 import { type Reader, type Transaction, between, eq } from './store';
 import { conflict, iso } from './http';
+import { leaveApproved, leavePath, type LeaveStatus } from './approved-leave';
 
 export const settingsPath = 'workplaces/main';
 export const defaultSettings: Settings = { workplaceName: 'WorkSync', address: '' };
@@ -34,14 +35,20 @@ export async function requireSeparateWorkedTime(tx: Transaction, row: Attendance
 }
 
 export async function workState(db: Reader, userId: string, now: string) {
-  const keys = workDates(now).flatMap(day => assignmentSlots.map(slot => assignmentKey(userId, day, slot)));
-  const rows = await db.getMany<Assignment | Attendance>(keys.flatMap(key => ['shiftAssignments/' + key, 'attendance/' + key]));
+  const dates = workDates(now);
+  const keys = dates.flatMap(day => assignmentSlots.map(slot => assignmentKey(userId, day, slot)));
+  const paths = keys.flatMap(key => ['shiftAssignments/' + key, 'attendance/' + key]);
+  const rows = await db.getMany<Assignment | Attendance | LeaveStatus>([...paths, ...dates.map(day => leavePath(userId, day))]);
+  const daysOff = new Set(dates.filter((_, index) => {
+    const row = rows[paths.length + index];
+    return row && 'status' in row && leaveApproved(row);
+  }));
   const assignments: Assignment[] = [];
   const records: Attendance[] = [];
   for (const row of rows) {
-    if (!row) continue;
+    if (!row || 'status' in row) continue;
     if ('checkIn' in row) records.push(row);
-    else assignments.push({ ...row, slot: row.slot ?? 1 });
+    else if (!daysOff.has(row.date)) assignments.push({ ...row, slot: row.slot ?? 1 });
   }
   return { assignments, records, ...chooseAction(assignments, records, now) };
 }

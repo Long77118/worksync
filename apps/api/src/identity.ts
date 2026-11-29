@@ -4,13 +4,13 @@ import type { Env } from './models';
 import type { User } from '../../../packages/types';
 import type { Reader } from './store';
 
-type FirebaseAccount = { localId: string; email?: string; disabled?: boolean; validSince?: string };
-async function identity<T>(env: Env, operation: string, data: object): Promise<T> {
+type FirebaseAccount = { localId: string; email?: string; disabled?: boolean; validSince?: string; passwordUpdatedAt?: number };
+async function identity<T>(env: Env, operation: string, data: object, signal?: AbortSignal): Promise<T> {
   const endpoint = 'https://identitytoolkit.googleapis.com/v1/';
   const route = 'projects/' + env.FIREBASE_PROJECT_ID + '/accounts' + (operation ? ':' + operation : '');
   const res = await fetch(endpoint + route, {
     method: 'POST', headers: { Authorization: 'Bearer ' + await googleAccess(env), 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
+    body: JSON.stringify(data), signal,
   });
   if (!res.ok) {
     const error = await res.json().catch(() => ({})) as { error?: { message?: string } };
@@ -31,7 +31,7 @@ export async function changeAccount(env: Env, uid: string, disabled: boolean, va
   await identity(env, 'update', { localId: uid, disableUser: disabled, validSince: validAfter?.toString() });
 }
 export async function resetAccountPassword(env: Env, uid: string, password: string, validAfter: number) {
-  await identity(env, 'update', { localId: uid, password, validSince: String(validAfter) });
+  await identity(env, 'update', { localId: uid, password, validSince: String(validAfter) }, AbortSignal.timeout(15_000));
 }
 export interface Actor { user: User; authTime: number }
 export function checkActor(user: User | null, actor: Actor, admin = false): User {

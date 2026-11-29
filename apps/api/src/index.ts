@@ -11,7 +11,7 @@ import { currentActor, audit, datedWork, workState } from './records';
 import { matchNetwork, networkPolicy, sourceIp } from './network';
 import {
   addEmployee, assignShift, directAdjust, removeAssignment, removeAttendance, removeEmployee, removeNetwork, removeShift,
-  rescheduleAssignment, resetEmployeePassword, reviewAdjustment, reviewDevice, revokeDevice,
+  rescheduleAssignment, reviewAdjustment, reviewDevice, revokeDevice,
   saveNetwork, saveSettings, saveShift, securityHistory, snapshot, updateEmployee,
 } from './admin';
 import { cleanup } from './maintenance';
@@ -19,6 +19,8 @@ import { notificationRoutes } from './notification-routes';
 import { cleanupNotifications, runNotifications } from './notifications';
 import { getRotation, previewRotation, rotationCron, runRotations, saveRotation } from './rotations';
 import { employeeLeave, requestLeave, reviewLeave } from './leave';
+import { resetEmployeePassword } from './password-reset';
+import { requireWorkingDay } from './approved-leave';
 import type { Assignment, Attendance, AttendanceRequest } from '../../../packages/types';
 import { adjustmentBaseVersion, requestedTimesFit } from '../../../packages/shared/attendance';
 import {
@@ -146,6 +148,7 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
       if (!shift || shift.userId !== user.id || !requestedTimesFit(shift, input.checkIn, input.checkOut, now)) {
         throw conflict('Không có ca phù hợp với thời gian yêu cầu.');
       }
+      await requireWorkingDay(tx, user.id, shift.date);
       if (pending?.status === 'pending') throw conflict('Ca này đã có yêu cầu đang chờ xử lý.');
       const row: AttendanceRequest = { ...input, id: assignmentId, date: shift.date, userId: user.id, createdAt: now, status: 'pending',
         baseVersion: adjustmentBaseVersion(shift, prior) };
@@ -166,8 +169,9 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
   app.post('/v1/admin/employees', async c => c.json(await addEmployee(c.env, c.var.db, c.var.actor, await body(c, employeeForm)), 201));
   app.put('/v1/admin/employees/:id', async c => c.json(await updateEmployee(c.env, c.var.db, c.var.actor, param(c), await body(c, employeeUpdate))));
   app.post('/v1/admin/employees/:id/reset-password', async c => {
-    const { password } = await body(c, employeePasswordReset);
-    return c.json(await resetEmployeePassword(c.env, c.var.db, c.var.actor, param(c), password));
+    const { password, operationId } = await body(c, employeePasswordReset);
+    const result = await resetEmployeePassword(c.env, c.var.db, c.var.actor, param(c), password, operationId);
+    return c.json(result, result.status === 'confirmed' || result.status === 'reconciled' ? 200 : 202);
   });
   app.delete('/v1/admin/employees/:id', async c => c.json(await removeEmployee(c.env, c.var.db, c.var.actor, param(c))));
   app.post('/v1/admin/device-requests/:id', async c => c.json(await reviewDevice(c.var.db, c.var.actor, param(c), await body(c, decisionForm))));

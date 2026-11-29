@@ -150,6 +150,11 @@ export function demoClient(): Client {
     const replaced = new Set([...ignored, ...(plan?.remove ?? []), ...saved.map(row => row.id)]);
     data.assignments = [...data.assignments.filter(row => !replaced.has(row.id)), ...saved];
   };
+  const leaveApproved = (userId: string, date: string) =>
+    data.leaveRequests.some(row => row.userId === userId && row.date === date && row.status === 'approved');
+  const requireWorkingDay = (userId: string, date: string) => {
+    if (leaveApproved(userId, date)) throw new UIError('Ngày này đã được duyệt nghỉ.');
+  };
   const rotationCalendar = (uid: string, config: RotationConfig) => {
     if (!data.staff.some(user => user.id === uid && user.enabled)) throw new UIError('Chỉ lập lịch cho nhân viên đang hoạt động.');
     const current = data.rotations?.[uid];
@@ -167,7 +172,7 @@ export function demoClient(): Client {
   const work = (uid = user().id) => {
     const time = now();
     const dates = workDates(time);
-    const assignments = data.assignments.filter(x => x.userId === uid && dates.includes(x.date));
+    const assignments = data.assignments.filter(x => x.userId === uid && dates.includes(x.date) && !leaveApproved(uid, x.date));
     const records = data.attendance.filter(x => x.userId === uid && dates.includes(x.date));
     return { assignments, records, ...chooseAction(assignments, records, time) };
   };
@@ -176,6 +181,7 @@ export function demoClient(): Client {
   const adjustmentShift = (uid: string, assignmentId: string, input: Pick<Attendance, 'checkIn' | 'checkOut'>) => {
     const shift = data.assignments.find(x => x.id === assignmentId && x.userId === uid);
     if (!shift || !requestedTimesFit(shift, input.checkIn, input.checkOut, now())) throw new UIError('Không có ca phù hợp với thời gian yêu cầu.');
+    requireWorkingDay(uid, shift.date);
     return shift;
   };
   const requireSeparateWorkedTime = (row: Attendance, adjustment = false) => {
@@ -303,14 +309,14 @@ export function demoClient(): Client {
         if (data.attendance.some(onDay) || assigned.some(shift => shift.startsAt <= at)) {
           throw new UIError('Ngày xin nghỉ có ca đã bắt đầu hoặc có giờ chấm công.');
         }
-        const generated = new Set(assigned.flatMap(shift => shift.rotationId === row.userId ? [shift.id] : []));
-        if (data.attendanceRequests.some(request => request.status === 'pending' && generated.has(request.id))) {
+        const removed = assigned.map(shift => shift.id);
+        if (data.attendanceRequests.some(request => request.status === 'pending' && onDay(request))) {
           throw new UIError('Hãy xử lý yêu cầu điều chỉnh của ca trước khi duyệt nghỉ.');
         }
         const rotation = data.rotations?.[row.userId];
         const plan = rotation?.config.enabled && row.date <= dayOffset(workDate(at), rotationHorizon)
-          ? calendar(rotation, row.date, generated) : null;
-        applyCalendar(plan, generated);
+          ? calendar(rotation, row.date, new Set(removed)) : null;
+        applyCalendar(plan, removed);
       }
       row.status = draft.data.approve ? 'approved' : 'rejected';
       row.decidedAt = at;
@@ -328,7 +334,7 @@ export function demoClient(): Client {
           }
           if (!employeePasswordReset.safeParse(input).success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
           addAudit('employee.password_reset', id);
-          return { ok: true } as T;
+          return { status: 'confirmed' } as T;
         }
         if (method === 'DELETE') {
           if (target.deletedAt) return { ok: true } as T;
@@ -412,6 +418,7 @@ export function demoClient(): Client {
         if (!adjustmentIsCurrent(parsed.data.expected, source, null)) throw new UIError('Ca đã thay đổi. Hãy tải lại rồi thao tác lại.');
         const { date } = parsed.data;
         if (date === source.date) throw new UIError('Hãy chọn ngày khác với ngày đang phân ca.');
+        requireWorkingDay(source.userId, date);
         const staff = data.staff.find(row => row.id === source.userId);
         if (staff?.role !== 'employee' || !staff.enabled) throw new UIError('Chỉ đổi ngày ca cho nhân viên đang hoạt động.');
         const pending = data.attendanceRequests.filter(row => row.status === 'pending');
@@ -439,6 +446,7 @@ export function demoClient(): Client {
         const parsed = assignmentForm.safeParse(input);
         if (!parsed.success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
         const { userId, date, slot, shiftId } = parsed.data;
+        requireWorkingDay(userId, date);
         const staff = data.staff.find(x => x.id === userId);
         if (staff?.role !== 'employee' || !staff.enabled) throw new UIError('Chỉ phân ca cho nhân viên đang hoạt động.');
         const shift = data.shifts.find(x => x.id === shiftId);

@@ -38,7 +38,12 @@ class MemoryDb implements Database {
   async get<T>(path: string) { return structuredClone(this.data.get(path) ?? null) as T | null; }
   async getMany<T>(paths: string[]) { return Promise.all(paths.map(path => this.get<T>(path))); }
   async query<T>(collection: string, options: Query = {}) {
-    let rows = [...this.data].filter(([key]) => key.split('/')[0] === collection).map(([, row]) => structuredClone(row) as Record<string, string>);
+    const range = options.documentIdRange;
+    let rows = [...this.data].flatMap(([key, row]) => {
+      const [name, id] = key.split('/');
+      if (name !== collection || (range && (id < range.from || id > range.to))) return [];
+      return [structuredClone(range ? { ...row, id } : row) as Record<string, string>];
+    });
     for (const { field, op, value } of options.filters ?? []) rows = rows.filter(row => {
       if (op === 'EQUAL') return row[field] === value;
       if (op === 'LESS_THAN') return row[field] < String(value);
@@ -189,6 +194,8 @@ describe('Xác thực và phân quyền API', () => {
   });
 });
 describe('Cấp tài khoản nhân viên bằng số điện thoại', () => {
+  const resetPath = '/admin/employees/emp/reset-password';
+  const resetInput = { password: 'Mật khẩu mẫu 123', operationId: '8d84096a-4e88-4609-bffd-e62dab1c695f' };
   const draft = { name: 'Nhân viên mới', team: 'Vận hành', phone: '0912345678', password: 'abcdefg' };
   it('chỉ quản trị viên cấp được tài khoản và lưu số thay cho định danh Firebase', async () => {
     expect((await api('/admin/employees', { data: draft })).status).toBe(403);
@@ -212,15 +219,16 @@ describe('Cấp tài khoản nhân viên bằng số điện thoại', () => {
     expect(await response.json()).toMatchObject({ options: { user: { name: '+84912345678' } } });
   });
   it('chỉ quản trị viên được đặt lại mật khẩu theo số điện thoại và thu hồi phiên cũ', async () => {
-    const path = '/admin/employees/emp/reset-password';
-    const data = { password: 'Mật khẩu mẫu 123' };
+    const path = resetPath;
+    const data = resetInput;
     expect((await api(path, { as: 'adm', data })).status).toBe(409);
     db.data.set('users/emp', { ...employee, email: undefined, phone: '+84912345678' });
     expect((await api(path, { data })).status).toBe(403);
-    expect((await api(path, { as: 'adm', data: { password: 'abc' } })).status).toBe(400);
+    expect((await api(path, { as: 'adm', data: { ...data, password: 'abc' } })).status).toBe(400);
     expect(resetAccountPassword).not.toHaveBeenCalled();
 
     const validAfter = Math.floor(Date.parse(now) / 1000) + 1;
+    expect((await api(path, { as: 'adm', data })).status).toBe(200);
     expect((await api(path, { as: 'adm', data })).status).toBe(200);
     expect(resetAccountPassword).toHaveBeenCalledExactlyOnceWith(env, employee.id, data.password, validAfter);
     expect(await db.get('users/emp')).toMatchObject({ activeDeviceId: 'dev', validAfter });
@@ -235,10 +243,47 @@ describe('Cấp tài khoản nhân viên bằng số điện thoại', () => {
     const user = { ...employee, email: undefined, phone: '+84912345678' };
     db.data.set('users/emp', user);
     vi.mocked(resetAccountPassword).mockRejectedValueOnce(new AppError(400, 'PASSWORD', 'Mật khẩu không đáp ứng chính sách Firebase.'));
-    const response = await api('/admin/employees/emp/reset-password', { as: 'adm', data: { password: 'abcdefg' } });
+    const response = await api(resetPath, { as: 'adm', data: { ...resetInput, password: 'abcdefg' } });
     expect(response.status).toBe(400);
     expect(await db.get('users/emp')).toEqual(user);
-    expect(await db.query('auditLogs')).toHaveLength(0);
+    expect(await db.query('auditLogs')).toMatchObject([
+      { action: 'employee.password_reset_started' }, { action: 'employee.password_reset_unconfirmed' },
+    ]);
+    expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'employee.password_reset' }] })).toHaveLength(0);
+  });
+  it('xác nhận Firebase đã đổi khi Firestore lỗi và ghi nhật ký đúng một lần sau khi thử lại', async () => {
+    db.data.set('users/emp', { ...employee, email: undefined, phone: '+84912345678' });
+    const transact = db.transaction.bind(db);
+    const transactions = vi.spyOn(db, 'transaction').mockImplementationOnce(transact)
+      .mockRejectedValueOnce(new Error('Firestore completion unavailable'));
+    const send = (data = resetInput) => api(resetPath, { as: 'adm', data });
+    expect(await (await send()).json()).toEqual({ status: 'audit_pending' });
+    expect(await (await send()).json()).toEqual({ status: 'checking' });
+    const stored = await db.get('users/emp');
+    expect(JSON.stringify(stored)).not.toContain(resetInput.password);
+    const cutoff = Math.floor(Date.parse(now) / 1000) + 1;
+    vi.mocked(lookupAccount).mockResolvedValue({ localId: employee.id, validSince: String(cutoff), passwordUpdatedAt: Date.parse(now) + 10 });
+    vi.setSystemTime(new Date(Date.parse(now) + 31_000));
+    expect(await (await send({ password: 'Mật khẩu khác', operationId: '39e15fe3-84cb-42c7-a643-9a5a32829563' })).json())
+      .toEqual({ status: 'previous_confirmed' });
+    expect(await (await send()).json()).toEqual({ status: 'confirmed' });
+    expect(resetAccountPassword).toHaveBeenCalledOnce();
+    expect(await db.get('users/emp')).toMatchObject({ validAfter: cutoff });
+    expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'employee.password_reset' }] })).toHaveLength(1);
+    transactions.mockRestore();
+  });
+  it('giữ một lượt đổi mật khẩu khi gửi lặp đồng thời và xác nhận lại lỗi mạng', async () => {
+    db.data.set('users/emp', { ...employee, email: undefined, phone: '+84912345678' });
+    vi.mocked(resetAccountPassword).mockRejectedValueOnce(new Error('Firebase response lost'));
+    const send = () => api(resetPath, { as: 'adm', data: resetInput });
+    const responses = await Promise.all([send(), send()]);
+    expect(responses.map(response => response.status)).toEqual([202, 202]);
+    expect(resetAccountPassword).toHaveBeenCalledOnce();
+    const cutoff = Math.floor(Date.parse(now) / 1000) + 1;
+    vi.mocked(lookupAccount).mockResolvedValue({ localId: employee.id, validSince: String(cutoff), passwordUpdatedAt: Date.parse(now) + 10 });
+    vi.setSystemTime(new Date(Date.parse(now) + 31_000));
+    expect(await (await send()).json()).toEqual({ status: 'reconciled' });
+    expect(resetAccountPassword).toHaveBeenCalledOnce();
   });
 });
 describe('Xóa dữ liệu quản trị', () => {
@@ -590,6 +635,49 @@ describe('Lịch lặp A/B', () => {
     expect(await db.get('notificationDaysOff/' + leave.id)).toBeNull();
     expect(await db.get('attendance/' + assignment.id)).toEqual(record);
   });
+
+  it('gỡ ca phân tay chưa bắt đầu và từ chối lượt chấm đã mở trước khi duyệt nghỉ', async () => {
+    vi.setSystemTime(new Date(instant(day, '07:45')));
+    const manual = assignmentFor(templates[1], employee.id, day, 2);
+    db.data.set(at(day, 2), manual);
+    const challenge = await makeChallenge();
+    const submitted = await api('/employee/leave', { data: { date: day, reason: 'Xin nghỉ vì có việc cá nhân.' } });
+    expect(submitted.status).toBe(201);
+    const leave = await submitted.json() as LeaveRequest;
+    const approved = await api('/admin/leave-requests/' + leave.id, { as: 'adm', data: {
+      approve: true, reason: 'Đã xác nhận lịch nghỉ.', expectedCreatedAt: leave.createdAt,
+    } });
+    expect(approved.status).toBe(200);
+    expect(await db.get(at(day, 1))).toBeNull();
+    expect(await db.get(at(day, 2))).toBeNull();
+    expect((await finish(challenge)).status).toBe(409);
+    expect((await api('/employee/punch/options', { data: { action: 'in' } })).status).toBe(409);
+    expect(await db.query('attendance')).toHaveLength(0);
+    const manualAssignment = { userId: employee.id, date: day, shiftId: templates[1].id, slot: 2 };
+    expect((await api('/admin/assignments', { as: 'adm', data: manualAssignment })).status).toBe(409);
+    const source = assignmentFor(templates[1], employee.id, start);
+    db.data.set(at(start, 1), source);
+    expect((await api('/admin/assignments/' + source.id + '/reschedule', { as: 'adm', data: {
+      date: day, expected: adjustmentBaseVersion(source, null),
+    } })).status).toBe(409);
+  });
+
+  it('đọc ngày nghỉ chỉ có status theo khóa và giữ đúng lượt A/B từ ngày bắt đầu cũ', async () => {
+    const oldStart = dayOffset(day, -1);
+    const datedLeave = (uid: string, date: string) => 'notificationDaysOff/' + assignmentKey(uid, date);
+    db.data.set(datedLeave(employee.id, oldStart), { status: 'approved' });
+    db.data.set(datedLeave(employee.id, start), { status: 'approved' });
+    db.data.set(datedLeave('emp2', nextWorkday), { status: 'approved' });
+    const updated = await apply({ ...config, startDate: oldStart });
+    expect(updated.status).toBe(200);
+    const { preview } = await updated.json() as { preview: RotationPreview };
+    expect(preview.days.slice(0, 5).map(row => [row.date, row.phase])).toEqual([
+      [day, 'A'], [start, null], [sunday, null], [dayOff, null], [nextWorkday, 'B'],
+    ]);
+    expect(await db.get(at(oldStart, 1))).toBeNull();
+    expect(await db.get(at(start, 1))).toBeNull();
+    expect(await db.get(at(nextWorkday, 1))).toMatchObject({ shiftId: 'b1' });
+  });
 });
 describe('Đổi ngày ca đã phân', () => {
   const tomorrow = dayOffset(day, 1);
@@ -658,7 +746,8 @@ describe('Chấm công nhiều ca', () => {
     const home = await api('/employee/home');
     expect(await home.json()).toMatchObject({ assignments: [{ id: assignment.id, slot: 1 }, { id: afternoonKey, slot: 2 }] });
     expect(batch).toHaveBeenCalledTimes(1);
-    expect(batch.mock.calls[0][0]).toHaveLength(24);
+    expect(batch.mock.calls[0][0]).toHaveLength(28);
+    expect(batch.mock.calls[0][0]).toContain('notificationDaysOff/emp~' + day);
     expect(await punchAt('in', '07:50')).toMatchObject({ id: assignment.id, assignmentId: assignment.id, checkOut: null });
     expect(await punchAt('out', '12:00')).toMatchObject({ id: assignment.id, workedMinutes: 240 });
     expect(await punchAt('in', '13:10')).toMatchObject({ id: afternoonKey, assignmentId: afternoonKey, checkOut: null });
@@ -668,6 +757,25 @@ describe('Chấm công nhiều ca', () => {
     expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'attendance.out' }] })).toHaveLength(2);
     expect((await assign(afternoon.id, 2)).status).toBe(409);
     expect((await api('/admin/assignments/' + afternoonKey, { as: 'adm', method: 'DELETE' })).status).toBe(409);
+  });
+
+  it('chặn ca còn sót trong ngày nghỉ cũ và vẫn cho chấm ra ca đêm của ngày trước', async () => {
+    const late = { ...afternoon, start: '08:00', end: '12:00' };
+    expect((await assign(night.id, 3)).status).toBe(201);
+    const tomorrowShift = assignmentFor(late, employee.id, tomorrow);
+    db.data.set('shiftAssignments/' + tomorrowShift.id, tomorrowShift);
+    db.data.set('notificationDaysOff/' + tomorrowShift.id, { status: 'approved' });
+    await punchAt('in', '22:00');
+    expect(await punchAt('out', '06:00', tomorrow)).toMatchObject({ date: day, workedMinutes: 480 });
+    clock('07:45', tomorrow);
+    expect((await api('/employee/punch/options', { data: { action: 'in' } })).status).toBe(409);
+    expect(await (await api('/employee/home')).json()).toMatchObject({ action: null, currentAssignment: null });
+    clock('12:15', tomorrow);
+    const adjustment = { assignmentId: tomorrowShift.id, checkIn: instant(tomorrow, '08:00'),
+      checkOut: instant(tomorrow, '12:00'), reason: 'Cần đối chiếu giờ công.' };
+    expect((await api('/employee/adjustments', { data: adjustment })).status).toBe(409);
+    expect((await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: { ...adjustment, expected: null } })).status).toBe(409);
+    expect(await db.get('attendance/' + tomorrowShift.id)).toBeNull();
   });
   it('từ chối ca trùng giờ cùng ngày và theo cả hai hướng qua nửa đêm', async () => {
     const early = { ...morning, id: 'early', start: '05:00', end: '07:00' };
@@ -712,8 +820,8 @@ describe('Chấm công nhiều ca', () => {
     expect((await api('/employee/adjustments', { data: draft })).status).toBe(409);
     const morningDraft = { assignmentId: assignment.id, checkIn: instant(day, '08:00'), checkOut: instant(day, '12:00'), reason: draft.reason };
     expect((await api('/employee/adjustments', { data: morningDraft })).status).toBe(201);
-    expect((await api('/admin/attendance/another-employee', { as: 'adm', method: 'PUT', data: draft })).status).toBe(404);
-    const direct = await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: { ...draft, checkOut: instant(day, '17:30') } });
+    expect((await api('/admin/attendance/another-employee', { as: 'adm', method: 'PUT', data: { ...draft, expected: null } })).status).toBe(404);
+    const direct = await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: { ...draft, checkOut: instant(day, '17:30'), expected: null } });
     expect(await direct.json()).toMatchObject({ id: afternoonKey, workedMinutes: 210, adjusted: true });
     expect(await db.get('attendance/' + assignment.id)).toBeNull();
     const decision = { as: 'adm', data: { approve: true, reason: 'Đã đối chiếu giờ làm.' } } as const;
@@ -763,6 +871,10 @@ describe('Chấm công nhiều ca', () => {
     const reason = 'Đối chiếu lại giờ làm.';
     db.data.set('attendance/' + assignment.id, calculate(assignment, oldTimes.checkIn, oldTimes.checkOut));
     const edit = { assignmentId: assignment.id, ...newTimes, reason, expected: oldTimes };
+    const missingExpected = { assignmentId: assignment.id, ...oldTimes, checkOut: null, reason };
+    expect((await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: missingExpected })).status).toBe(400);
+    expect((await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: { ...missingExpected, expected: null } })).status).toBe(409);
+    expect(await db.get('attendance/' + assignment.id)).toMatchObject(oldTimes);
     const remove = { method: 'DELETE', data: { reason, expected: oldTimes } };
     expect((await api(path, remove)).status).toBe(403);
     expect((await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: edit })).status).toBe(200);
@@ -779,9 +891,12 @@ describe('Chấm công nhiều ca', () => {
   });
   it('chặn điều chỉnh chồng giờ trong ngày, kể cả khi ghi đồng thời', async () => {
     clock('20:00');
-    const direct = (assignmentId: string, checkIn: string, checkOut: string) =>
-      api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: { assignmentId,
-        checkIn: instant(day, checkIn), checkOut: instant(day, checkOut), reason: 'Chốt lại giờ làm.' } });
+    const direct = async (assignmentId: string, checkIn: string, checkOut: string) => {
+      const prior = await db.get<Attendance>('attendance/' + assignmentId);
+      return api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: { assignmentId,
+        checkIn: instant(day, checkIn), checkOut: instant(day, checkOut), reason: 'Chốt lại giờ làm.',
+        expected: prior ? { checkIn: prior.checkIn, checkOut: prior.checkOut } : null } });
+    };
     const results = await Promise.all([direct(assignment.id, '08:00', '15:00'), direct(afternoonKey, '14:00', '18:00')]);
     expect(results.map(result => result.status).sort()).toEqual([200, 409]);
     expect(await db.query('attendance')).toHaveLength(1);
@@ -809,7 +924,7 @@ describe('Chấm công nhiều ca', () => {
     await punchAt('in', '14:00');
     clock('15:00');
     const newRow = { assignmentId: assignment.id, checkIn: instant(day, '08:00'), checkOut: instant(day, '15:00'), reason: 'Đã xác nhận giờ làm.' };
-    const response = await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: newRow });
+    const response = await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: { ...newRow, expected: null } });
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ error: { message: expect.stringContaining('ca đang mở') } });
     expect(await punchAt('out', '18:00')).toMatchObject({ id: afternoonKey, workedMinutes: 240 });
@@ -818,7 +933,7 @@ describe('Chấm công nhiều ca', () => {
     await punchAt('in', '08:00');
     clock('15:00');
     const newRow = { assignmentId: afternoonKey, checkIn: instant(day, '14:00'), checkOut: instant(day, '15:00'), reason: 'Đã xác nhận giờ làm.' };
-    expect((await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: newRow })).status).toBe(200);
+    expect((await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: { ...newRow, expected: null } })).status).toBe(200);
     const prior = await db.get<Attendance>('attendance/' + assignment.id);
     db.data.set('attendance/' + assignment.id, { ...prior, checkOut: null });
     // Simulate a legacy open row past its normal supersession point, with only its stored interval relevant.

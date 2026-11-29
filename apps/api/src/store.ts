@@ -8,7 +8,10 @@ type Value =
   | { arrayValue: { values?: Value[] } } | { mapValue: { fields?: Record<string, Value> } };
 interface Document { name: string; fields?: Record<string, Value>; updateTime: string }
 export interface Filter { field: string; op: 'EQUAL' | 'LESS_THAN' | 'LESS_THAN_OR_EQUAL' | 'GREATER_THAN_OR_EQUAL'; value: unknown }
-export interface Query { filters?: Filter[]; order?: { field: string; descending?: boolean }; limit?: number }
+export interface Query {
+  filters?: Filter[]; order?: { field: string; descending?: boolean }; limit?: number;
+  documentIdRange?: { from: string; to: string };
+}
 interface Write { update?: { name: string; fields: Record<string, Value> }; delete?: string; currentDocument?: { exists?: boolean } }
 
 function encode(value: unknown): Value {
@@ -87,19 +90,29 @@ export class Firestore implements Database {
       get: async <T>(path: string) => (await getMany<T>([path]))[0],
       getMany,
       query: async <T>(collection: string, options: Query = {}) => {
-        const filters = options.filters?.map(filter => ({
+        const range = options.documentIdRange;
+        const filters = (options.filters ?? []).map(filter => ({
           fieldFilter: { field: { fieldPath: filter.field }, op: filter.op, value: encode(filter.value) },
         }));
-        const order = options.order;
+        const documentFilters = range ? between('__name__', range.from, range.to).map(filter => ({
+          fieldFilter: { field: { fieldPath: filter.field }, op: filter.op,
+            value: { referenceValue: this.root + '/' + collection + '/' + filter.value } },
+        })) : [];
+        const where = [...filters, ...documentFilters];
+        const order = options.order ?? (range ? { field: '__name__' } : undefined);
         const rows = await this.request<{ document?: Document }[]>(':runQuery', {
           transaction, structuredQuery: {
             from: [{ collectionId: collection }],
-            where: filters?.length ? { compositeFilter: { op: 'AND', filters } } : undefined,
+            where: where.length ? { compositeFilter: { op: 'AND', filters: where } } : undefined,
             orderBy: order ? [{ field: { fieldPath: order.field }, direction: order.descending ? 'DESCENDING' : 'ASCENDING' }] : undefined,
             limit: options.limit,
           },
         });
-        return rows.flatMap(row => row.document ? [unpack(row.document.fields) as T] : []);
+        return rows.flatMap(({ document }) => {
+          if (!document) return [];
+          const data = unpack(document.fields);
+          return [((range ? { ...data, id: document.name.split('/').at(-1) } : data) as T)];
+        });
       },
     };
   }

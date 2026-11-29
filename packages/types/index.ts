@@ -2,6 +2,9 @@ export type Role = 'admin' | 'employee';
 export type DeviceState = 'pending' | 'active' | 'revoked' | 'rejected';
 export type Decision = 'pending' | 'approved' | 'rejected';
 export type Action = 'in' | 'out';
+export interface PasswordResetResult {
+  status: 'confirmed' | 'audit_pending' | 'checking' | 'reconciled' | 'previous_confirmed' | 'retry';
+}
 
 export interface User {
   id: string; name: string; email?: string; phone?: string; role: Role; enabled: boolean; team: string;

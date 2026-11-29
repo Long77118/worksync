@@ -6,6 +6,7 @@ import type { Actor } from './identity';
 import { audit, currentActor } from './records';
 import { applyApprovedLeave } from './rotations';
 import { eq, type Database, type Reader } from './store';
+import { leavePath } from './approved-leave';
 
 export const leaveCollection = 'leaveRequests';
 const requestPath = (id: string) => leaveCollection + '/' + id;
@@ -46,7 +47,7 @@ export function reviewLeave(db: Database, actor: Actor, id: string, input: { app
         throw conflict('Tài khoản nhân viên hiện không hoạt động.');
       }
       await applyApprovedLeave(tx, request.userId, request.date, now);
-      tx.set('notificationDaysOff/' + id, { userId: request.userId, date: request.date, status: 'approved' });
+      tx.set(leavePath(request.userId, request.date), { userId: request.userId, date: request.date, status: 'approved' });
     }
     const row: LeaveRequest = { ...request, status: input.approve ? 'approved' : 'rejected', decidedAt: now, decisionReason: input.reason };
     tx.set(requestPath(id), row);

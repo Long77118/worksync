@@ -17,7 +17,7 @@ export const employeeForm = z.object({
   name: text(), phone, team: text(), password: employeePassword,
 }).strict();
 export const employeeUpdate = z.object({ name: text(), team: text(), enabled: z.boolean() }).strict();
-export const employeePasswordReset = z.object({ password: employeePassword }).strict();
+export const employeePasswordReset = z.object({ password: employeePassword, operationId: z.uuid() }).strict();
 export const enrollOptions = z.object({ label: text(60), reason, fingerprint }).strict();
 const encoded = z.string().regex(/^[A-Za-z0-9_-]+$/).max(24576);
 const baseCredential = {
@@ -61,7 +61,7 @@ const attendanceTimes = z.object({
   checkIn: z.iso.datetime({ precision: 3 }), checkOut: z.iso.datetime({ precision: 3 }).nullable(),
 }).strict();
 export const adjustmentForm = attendanceTimes.extend({ assignmentId: id, reason }).strict();
-export const adminAdjustmentForm = adjustmentForm.extend({ expected: attendanceTimes.nullable().optional() }).strict();
+export const adminAdjustmentForm = adjustmentForm.extend({ expected: attendanceTimes.nullable() }).strict();
 export const attendanceDeleteForm = z.object({ reason, expected: attendanceTimes }).strict();
 export const decisionForm = z.object({ approve: z.boolean(), reason }).strict();
 export const leaveForm = z.object({ date, reason }).strict();

@@ -1,11 +1,11 @@
-import type { Assignment, Attendance, AttendanceRequest, LeaveRequest, RotationConfig, Shift, ShiftRotation, User } from '../../../packages/types';
+import type { Assignment, Attendance, AttendanceRequest, RotationConfig, Shift, ShiftRotation, User } from '../../../packages/types';
 import { assignmentKey, assignmentSlots, dayOffset, workDate } from '../../../packages/shared/attendance';
 import { lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon } from '../../../packages/shared/rotations';
 import { conflict, iso, must } from './http';
 import type { Actor } from './identity';
 import { audit, currentActor } from './records';
 import type { Database, Reader, Transaction } from './store';
-import { eq } from './store';
+import { approvedLeaveDates } from './approved-leave';
 
 const collection = 'shiftRotations';
 const rotationPath = (uid: string) => collection + '/' + uid;
@@ -46,12 +46,13 @@ async function calendar(db: Reader, rotation: ShiftRotation, now: string, approv
   const keys = (days: string[]) => days.flatMap(date => assignmentSlots.map(slot => assignmentKey(uid, date, slot)));
   const near = keys([dayOffset(today, -1), ...dates, dayOffset(today, rotationHorizon + 1)]);
   const current = keys(dates);
-  const [assignments, attendance, requests, overrides, leaveDays] = await Promise.all([
+  const first = rotation.config.startDate < today ? rotation.config.startDate : today;
+  const [assignments, attendance, requests, overrides, extraDays] = await Promise.all([
     db.getMany<Assignment>(near.map(assignmentPath)),
     db.getMany<Attendance>(current.map(id => 'attendance/' + id)),
     db.getMany<AttendanceRequest>(current.map(id => 'attendanceRequests/' + id)),
     db.getMany<{ date: string }>(dates.map(date => overridePath(uid, date))),
-    db.query<Pick<LeaveRequest, 'date' | 'status'>>('notificationDaysOff', { filters: [eq('userId', uid)] }),
+    approvedLeaveDates(db, uid, first, dates[dates.length - 1]),
   ]);
   const protectedDates = new Map<string, string>();
   dates.forEach((date, index) => {
@@ -59,7 +60,6 @@ async function calendar(db: Reader, rotation: ShiftRotation, now: string, approv
     if (assignmentSlots.some((_, slot) => attendance[index * assignmentSlots.length + slot]
       || requests[index * assignmentSlots.length + slot]?.status === 'pending')) protectedDates.set(date, lockedRotationIssue);
   });
-  const extraDays = leaveDays.filter(row => row.status === 'approved').map(row => row.date);
   if (approvedLeave) extraDays.push(approvedLeave);
   return planRotation({ ...rotation, config: { ...rotation.config, daysOff: [...rotation.config.daysOff, ...extraDays] } },
     now, assignments.filter((row): row is Assignment => row !== null && !removedShifts?.has(row.id)), protectedDates);
@@ -85,13 +85,13 @@ export async function applyApprovedLeave(tx: Transaction, uid: string, date: str
   if (attendance.some(Boolean) || assigned.some(row => row && row.startsAt <= now)) {
     throw conflict('Ngày xin nghỉ có ca đã bắt đầu hoặc có giờ chấm công.');
   }
-  const generated = new Set(assigned.flatMap(row => row?.rotationId === uid ? [row.id] : []));
-  if (adjustments.some(row => row?.status === 'pending' && generated.has(row.id))) {
+  const removed = new Set(assigned.flatMap(row => row ? [row.id] : []));
+  if (adjustments.some(row => row?.status === 'pending')) {
     throw conflict('Hãy xử lý yêu cầu điều chỉnh của ca trước khi duyệt nghỉ.');
   }
   const plan = rotation?.config.enabled && date <= dayOffset(workDate(now), rotationHorizon)
-    ? await calendar(tx, rotation, now, date, generated) : null;
-  for (const id of generated) tx.delete(assignmentPath(id));
+    ? await calendar(tx, rotation, now, date, removed) : null;
+  for (const id of removed) tx.delete(assignmentPath(id));
   if (plan) applyPlan(tx, plan);
 }
 

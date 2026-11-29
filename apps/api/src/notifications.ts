@@ -10,6 +10,7 @@ import { digest } from './crypto';
 import { iso } from './http';
 import { between, lt, type Database, type Reader, type Transaction } from './store';
 import { notificationSubscriptionPath, sendWebPush, webPushKey, type PushResult, type StoredSubscription } from './notification-push';
+import { leaveApproved, leavePath, type LeaveStatus } from './approved-leave';
 
 export const notificationConfigPath = 'notificationConfig/main';
 export const notificationPreferencePath = (uid: string) => 'notificationPreferences/' + uid;
@@ -18,7 +19,6 @@ const attendancePath = (id: string) => 'attendance/' + id;
 const assignmentPath = (id: string) => 'shiftAssignments/' + id;
 const userPath = (uid: string) => 'users/' + uid;
 const devicePath = (id: string) => 'devices/' + id;
-const leavePath = (uid: string, day: string) => 'notificationDaysOff/' + uid + '~' + day;
 const historyPath = (uid: string) => 'notificationHistory/' + uid;
 const jobPath = (id: string) => 'notificationJobs/' + id;
 const retryWindow = 4 * MINUTE;
@@ -27,7 +27,6 @@ const week = 7 * 24 * 60 * MINUTE;
 const maxSends = 24;
 type TemplateOverride = NotificationTemplate | { id: string; removed: true };
 type Usage = { content: string; at: string };
-type Leave = { status: 'approved' | 'rejected' | 'pending' };
 interface Candidate {
   id: string; assignmentId: string; userId: string; date: string;
   ruleId: ReminderRule['id']; anchor: string; dueAt: string;
@@ -43,7 +42,6 @@ const dueTime = (anchor: string, rule: ReminderRule, config: NotificationConfig)
   Date.parse(anchor) + rule.direction * config.offsets[rule.id] * MINUTE;
 const active = (user: User | null): user is User =>
   Boolean(user?.enabled && user.role === 'employee' && !user.provisioning && !user.deletionRequestedAt && !user.deletedAt);
-const leaveApproved = (leave: Leave | null) => leave?.status === 'approved';
 
 export async function notificationConfig(db: Reader) {
   return await db.get<NotificationConfig>(notificationConfigPath) ?? defaultNotificationConfig;
@@ -151,7 +149,7 @@ async function claimDeliveries(db: Database, candidates: Candidate[], templates:
       const scheduledAt = rule ? dueTime(candidate.anchor, rule, config) : 0;
       if (!config.enabled || !rule || !shift || shift.userId !== candidate.userId || shift[rule.field] !== candidate.anchor
         || !active(user) || !prefs?.enabled || !subscription || subscription.userId !== user.id || device?.state !== 'active' || device.userId !== user.id
-        || leaveApproved(docs<Leave>(leavePath(user.id, candidate.date))) || leaveApproved(docs<Leave>(leavePath(user.id, today)))
+        || leaveApproved(docs<LeaveStatus>(leavePath(user.id, candidate.date))) || leaveApproved(docs<LeaveStatus>(leavePath(user.id, today)))
         || scheduledAt > epoch || scheduledAt + retryWindow <= epoch
         || !reminderStillApplies(rule, shift, docs<Attendance>(attendancePath(shift.id)), now)) {
         if (previous) tx.set(jobPath(previous.id), { ...previous, state: 'done', nextAt: undefined });
@@ -208,7 +206,7 @@ async function eligibleToSend(db: Reader, deliveries: Delivery[], now: string) {
       && active(user) && user.activeDeviceId && notificationSubscriptionPath(user.id, user.activeDeviceId) === path
       && saved?.endpoint === subscription.endpoint && saved.savedAt === subscription.savedAt
       && docs<NotificationPreferences>(notificationPreferencePath(user.id))?.enabled
-      && !leaveApproved(docs<Leave>(leavePath(user.id, job.date))) && !leaveApproved(docs<Leave>(leavePath(user.id, today)))
+      && !leaveApproved(docs<LeaveStatus>(leavePath(user.id, job.date))) && !leaveApproved(docs<LeaveStatus>(leavePath(user.id, today)))
       && dueTime(job.anchor, rule, config) === Date.parse(job.dueAt) && reminderStillApplies(rule, shift, row, now));
   });
 }
@@ -250,8 +248,8 @@ export async function completedNotification(db: Database, uid: string, assignmen
       leavePath(uid, day), leavePath(uid, workDate(now)), historyPath(uid)]);
     const config = docs<NotificationConfig>(notificationConfigPath) ?? defaultNotificationConfig;
     const prefs = { ...defaultNotificationPreferences, ...docs<NotificationPreferences>(notificationPreferencePath(uid)) };
-    if (!config.enabled || !prefs.inApp || leaveApproved(docs<Leave>(leavePath(uid, day)))
-      || leaveApproved(docs<Leave>(leavePath(uid, workDate(now))))) return null;
+    if (!config.enabled || !prefs.inApp || leaveApproved(docs<LeaveStatus>(leavePath(uid, day)))
+      || leaveApproved(docs<LeaveStatus>(leavePath(uid, workDate(now))))) return null;
     const existing = docs<Completed>(jobPath(id));
     if (existing?.template.tone === prefs.tone) return { template: existing.template, date: day };
     const history = docs<{ recent: Usage[] }>(historyPath(uid))?.recent ?? [];

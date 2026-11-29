@@ -6,13 +6,14 @@ import { employeeAuthEmail } from '../../../packages/shared/accounts';
 import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentSlots, calculate, dayOffset, instant, matchesAttendanceTimes, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
 import type { adminAdjustmentForm, assignmentForm, attendanceDeleteForm, decisionForm, employeeForm, employeeUpdate, networkForm, rescheduleForm, shiftForm } from '../../../packages/validation';
 import { audit, currentActor, datedWork, defaultSettings, requireSeparateWorkedTime, settingsPath } from './records';
-import { changeAccount, createAccount, lookupAccount, resetAccountPassword, type Actor } from './identity';
+import { changeAccount, createAccount, lookupAccount, type Actor } from './identity';
 import { deviceRequestPath, deviceView, retire } from './device';
 import { matchNetwork, NETWORK_PATH, networkPolicy, normalizeCidr } from './network';
 import { digest } from './crypto';
 import { AppError, conflict, iso, must } from './http';
 import type { Device, Env } from './models';
 import { eq, lt, type Database, type Transaction, type Query } from './store';
+import { requireWorkingDay } from './approved-leave';
 import { markManualRotationChange } from './rotations';
 import { leaveCollection } from './leave';
 
@@ -143,28 +144,6 @@ export async function updateEmployee(env: Env, db: Database, actor: Actor, uid: 
     tx.set(userPath(uid), next);
     audit(tx, actor.user.id, input.enabled ? 'employee.enabled' : 'employee.disabled', uid);
     return publicUser(next);
-  });
-}
-
-export async function resetEmployeePassword(env: Env, db: Database, actor: Actor, uid: string, password: string) {
-  const previousCutoff = await db.transaction(async tx => {
-    await currentActor(tx, actor, true);
-    const user = must(await tx.get<EmployeeState>(userPath(uid)), 'Không tìm thấy nhân viên.');
-    if (user.role !== 'employee' || !user.phone || user.provisioning || user.deletionRequestedAt || user.deletedAt) {
-      throw conflict('Không thể đặt lại mật khẩu cho tài khoản này.');
-    }
-    if (user.accountOp) throw conflict('Cần hoàn tất thay đổi trạng thái đang chờ trước.');
-    return user.validAfter ?? 0;
-  });
-  // Advance past the current second because Firebase ID tokens use whole-second authentication times.
-  const validSince = Math.max(previousCutoff, Math.floor(Date.now() / 1000) + 1);
-  await resetAccountPassword(env, uid, password, validSince);
-  const validAfter = Math.max(validSince, Math.floor(Date.now() / 1000) + 1);
-  return db.transaction(async tx => {
-    const user = must(await tx.get<EmployeeState>(userPath(uid)), 'Không tìm thấy nhân viên.');
-    if ((user.validAfter ?? 0) < validAfter) tx.set(userPath(uid), { ...user, validAfter });
-    audit(tx, actor.user.id, 'employee.password_reset', uid);
-    return { ok: true };
   });
 }
 
@@ -312,6 +291,7 @@ const nearbyAssignments = (userId: string, date: string) => [-1, 0, 1].flatMap(o
 export function assignShift(db: Database, actor: Actor, input: z.infer<typeof assignmentForm>) {
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
+    await requireWorkingDay(tx, input.userId, input.date);
     const key = assignmentKey(input.userId, input.date, input.slot);
     const [user, shift, schedule, row, request] = await Promise.all([
       tx.get<User>(userPath(input.userId)), tx.get<Shift>(shiftPath(input.shiftId)),
@@ -337,6 +317,7 @@ export function rescheduleAssignment(db: Database, actor: Actor, key: string, in
     const source = must(await tx.get<Assignment>(assignmentPath(key)), 'Không tìm thấy ca đã phân.');
     if (!adjustmentIsCurrent(input.expected, source, null)) throw conflict('Ca đã thay đổi. Hãy tải lại rồi thao tác lại.');
     if (input.date === source.date) throw conflict('Hãy chọn ngày khác với ngày đang phân ca.');
+    await requireWorkingDay(tx, source.userId, input.date);
     const destinationKeys = assignmentSlots.map(slot => assignmentKey(source.userId, input.date, slot));
     const [user, schedule, times, requests] = await Promise.all([
       tx.get<User>(userPath(source.userId)),
@@ -383,6 +364,7 @@ async function adjusted(tx: Transaction, uid: string, assignmentId: string, inpu
     tx.get<Assignment>(assignmentPath(assignmentId)), tx.get<Attendance>('attendance/' + assignmentId),
   ]);
   if (!assignment || assignment.userId !== uid) throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy ca được phân cho nhân viên này.');
+  await requireWorkingDay(tx, uid, assignment.date);
   if (request && !adjustmentIsCurrent(request.baseVersion, assignment, prior)) {
     throw conflict('Bảng công đã thay đổi hoặc yêu cầu cũ thiếu dữ liệu đối chiếu. Hãy xem bảng công trước khi từ chối hoặc ghi điều chỉnh mới.');
   }

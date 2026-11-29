@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, Download, Pencil, Plus, Search, ShieldCheck, Trash2, Wifi, X } from 'lucide-react';
 import type {
-  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, LeaveRequest, Network, Session, Shift, User,
+  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, LeaveRequest, Network, PasswordResetResult, Session, Shift, User,
 } from '../../../packages/types';
 import { employeePasswordMin, normalizePhone, passwordMax } from '../../../packages/shared/accounts';
 import { adjustmentBaseVersion, assignmentSlots, dayOffset, duration, workDate } from '../../../packages/shared/attendance';
@@ -59,21 +59,31 @@ function EmployeeList({ client, data, open }: Props) {
       }
     },
   });
-  const resetPassword = (u: User) => open({
-    title: 'Đặt lại mật khẩu',
-    note: 'Đặt mật khẩu mới cho ' + u.name + ' (' + u.phone + '). Nhân viên sẽ phải đăng nhập lại.',
-    submit: 'Đặt lại mật khẩu',
-    success: 'Đã đặt lại mật khẩu cho ' + u.name + '.',
-    fields: [
-      { name: 'password', label: 'Mật khẩu mới', type: 'password', autoComplete: 'new-password', minLength: employeePasswordMin, maxLength: passwordMax },
-      { name: 'confirmPassword', label: 'Nhập lại mật khẩu mới', type: 'password', autoComplete: 'new-password', minLength: employeePasswordMin, maxLength: passwordMax },
-    ],
-    run: async form => {
-      const password = asText(form, 'password');
-      if (password !== asText(form, 'confirmPassword')) throw new UIError('Hai mật khẩu chưa khớp.');
-      await client.call('/admin/employees/' + u.id + '/reset-password', 'POST', { password });
-    },
-  });
+  const resetPassword = (u: User) => {
+    let operationId = crypto.randomUUID();
+    let submitted: string | undefined;
+    open({
+      title: 'Đặt lại mật khẩu',
+      note: 'Đặt mật khẩu mới cho ' + u.name + ' (' + u.phone + '). Nhân viên sẽ phải đăng nhập lại.',
+      submit: 'Đặt lại mật khẩu',
+      success: 'Đã đặt lại mật khẩu cho ' + u.name + '.',
+      fields: [
+        { name: 'password', label: 'Mật khẩu mới', type: 'password', autoComplete: 'new-password', minLength: employeePasswordMin, maxLength: passwordMax },
+        { name: 'confirmPassword', label: 'Nhập lại mật khẩu mới', type: 'password', autoComplete: 'new-password', minLength: employeePasswordMin, maxLength: passwordMax },
+      ],
+      run: async form => {
+        const password = asText(form, 'password');
+        if (password !== asText(form, 'confirmPassword')) throw new UIError('Hai mật khẩu chưa khớp.');
+        if (submitted !== undefined && submitted !== password) operationId = crypto.randomUUID();
+        submitted = password;
+        const { status } = await client.call<PasswordResetResult>('/admin/employees/' + u.id + '/reset-password', 'POST', { password, operationId });
+        if (status === 'audit_pending') throw new UIError('Firebase đã đổi mật khẩu. Nhật ký đang chờ đồng bộ. Giữ nguyên mật khẩu và thử lại sau khoảng 30 giây để hoàn tất.');
+        if (status === 'checking') throw new UIError('Đang chờ xác nhận từ Firebase. Giữ nguyên mật khẩu và thử lại sau khoảng 30 giây.');
+        if (status === 'previous_confirmed') throw new UIError('Đã đồng bộ lần đặt mật khẩu trước. Mật khẩu vừa nhập chưa được áp dụng. Bấm lại nếu muốn áp dụng mật khẩu này.');
+        if (status === 'retry') throw new UIError('Đã kết thúc yêu cầu cũ chưa được xác nhận. Bấm lại để gửi yêu cầu hiện tại.');
+      },
+    });
+  };
   const remove = (u: User) => open({
     title: 'Xóa nhân viên', submit: 'Xóa nhân viên', danger: true, fields: [],
     note: 'Xóa ' + u.name + ' khỏi danh sách và thu hồi quyền đăng nhập. Lịch đã phân và lịch sử chấm công vẫn dùng được để đối soát.',
