@@ -4,11 +4,12 @@ import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, LeaveRequest, Network, PasswordResetResult, Session, Shift, User,
 } from '../../../packages/types';
 import { employeePasswordMin, normalizePhone, passwordMax } from '../../../packages/shared/accounts';
-import { adjustmentBaseVersion, assignmentSlots, dayOffset, duration, workDate } from '../../../packages/shared/attendance';
+import { adjustmentBaseVersion, assignmentSlots, dayOffset, duration, monthDates, workDate } from '../../../packages/shared/attendance';
 import { canonicalCidr, matchNetwork } from '../../../packages/shared/network';
 import type { Client } from './client';
 import { errorText, UIError } from './client';
-import { saveWorkbook, timesheetRows } from './excel';
+import { saveWorkbook, timesheetRows, workbook } from './excel';
+import { MonthlyTimesheetExport } from './monthly-timesheet';
 import { AdminNotifications } from './notifications';
 import { RotationSettings } from './rotations';
 import { auditLabel, Overview, Person, personName, Status, statusFor, statusLabel } from './overview';
@@ -293,17 +294,21 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
   const [day, setDay] = useState(page === 'attendance' ? workDate(session.now) : '');
   const [month, setMonth] = useState('');
   const [pageNumber, setPageNumber] = useState(1);
+  const [exporting, setExporting] = useState(false);
   const worksheet = page === 'timesheet';
   const index = new Map(data.attendance.map(r => [r.assignmentId, r]));
-  const rows = data.assignments.map(shift => {
-    const row = index.get(shift.id);
-    return { shift, row, code: statusFor(shift, row, session.now) };
-  }).filter(({ shift, row, code }) => (!person || shift.userId === person)
+  function filteredRows(snapshot: AdminSnapshot, records: ReadonlyMap<string, Attendance>, now: string) {
+    return snapshot.assignments.map(shift => {
+      const row = records.get(shift.id);
+      return { shift, row, code: statusFor(shift, row, now) };
+    }).filter(({ shift, row, code }) => shift.date >= range.from && shift.date <= range.to && (!person || shift.userId === person)
     && (!status || code === status || (status === 'closed' && row?.checkOut) || (status === 'working' && code === 'late' && !row?.checkOut))
     && (!month || shift.date.startsWith(month)) && (!day || shift.date === day))
     .sort((a, b) => b.shift.date.localeCompare(a.shift.date)
-      || personName(data.staff, a.shift.userId).localeCompare(personName(data.staff, b.shift.userId), 'vi')
+      || personName(snapshot.staff, a.shift.userId).localeCompare(personName(snapshot.staff, b.shift.userId), 'vi')
       || a.shift.startsAt.localeCompare(b.shift.startsAt));
+  }
+  const rows = filteredRows(data, index, session.now);
   const pages = Math.max(1, Math.ceil(rows.length / attendancePageSize));
   const currentPage = Math.min(pageNumber, pages);
   const startAt = (currentPage - 1) * attendancePageSize;
@@ -368,24 +373,30 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
   function filterMonth(value: string) {
     setMonth(value); setDay('');
     setPageNumber(1);
-    if (value) {
-      const [y, m] = value.split('-').map(Number);
-      const next = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
-      setRange({ from: value + '-01', to: dayOffset(next, -1) });
-    } else setRange({ from: dayOffset(workDate(session.now), -30), to: workDate(session.now) });
+    setRange(value ? monthDates(value) : { from: dayOffset(workDate(session.now), -30), to: workDate(session.now) });
   }
-  function exportExcel() {
+  async function exportExcel() {
+    setExporting(true);
     try {
-      saveWorkbook(timesheetRows(rows.map(({ shift, code }) => ({ shift, status: statusLabel[code][1] })),
-        data.attendance, uid => personName(data.staff, uid)));
-      notify('Đã xuất ' + rows.length + ' ca trong phạm vi đã lọc.');
+      const [fresh, current] = await Promise.all([
+        client.call<AdminSnapshot>('/admin/snapshot?' + queryDays(range)), client.call<Session>('/session'),
+      ]);
+      const selected = filteredRows(fresh, new Map(fresh.attendance.map(row => [row.assignmentId, row])), current.now);
+      if (!selected.length) throw new UIError('Không còn ca phù hợp với bộ lọc để xuất.');
+      const file = workbook(timesheetRows(selected.map(({ shift, code }) => ({ shift, status: statusLabel[code][1] })),
+        fresh.attendance, uid => fresh.staff.find(user => user.id === uid)?.name ?? uid));
+      saveWorkbook(file, 'WorkSync-BangCong-Loc-' + range.from + '_' + range.to + '.xlsx');
+      notify('Đã xuất ' + selected.length + ' ca trong phạm vi đã lọc.');
     } catch (error) { notify(errorText(error), true); }
+    finally { setExporting(false); }
   }
   return <>
     <PageTitle title={worksheet ? 'Bảng công' : 'Chấm công'} subtitle={worksheet ? 'Đối chiếu giờ làm và xuất dữ liệu theo bộ lọc.' : 'Theo dõi các lượt vào ca, ra ca và ca thiếu chấm công.'}>
-      {worksheet && <button className="button" disabled={!rows.length || loading} onClick={exportExcel}><Download size={17} /> Xuất Excel</button>}
+      {worksheet && <button className="button" disabled={!rows.length || loading || exporting} onClick={() => void exportExcel()}><Download size={17} />
+        {exporting ? 'Đang xuất…' : 'Xuất kết quả đang lọc'}</button>}
       {worksheet && <button className="button primary" disabled={!rows.length || loading} onClick={() => adjust()}><Pencil size={16} /> Điều chỉnh</button>}
     </PageTitle>
+    {worksheet && <MonthlyTimesheetExport client={client} now={session.now} staff={data.staff} notify={notify} />}
     <section className="card admin-records"><div className="filters">
       <label>Ngày <input type="date" value={day} onChange={e => filterDay(e.target.value)} /></label>
       <label>Tháng <input type="month" value={month} onChange={e => filterMonth(e.target.value)} /></label>

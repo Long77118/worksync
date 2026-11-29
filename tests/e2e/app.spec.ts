@@ -391,14 +391,14 @@ test('bảng công: lọc tháng và tải tệp XLSX', async ({ page, browserNa
   await expect(page.getByRole('heading', { name: 'Tổng quan' })).toBeVisible();
   if (testInfo.project.name !== 'desktop') await page.getByRole('button', { name: 'Mở menu' }).click();
   await page.getByRole('button', { name: 'Bảng công', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Bảng công' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Bảng công', exact: true })).toBeVisible();
   await page.getByLabel('Tháng', { exact: true }).fill('2026-11');
   await page.getByLabel('Lọc theo nhân viên').selectOption('emp1');
   await expect(page.getByRole('row', { name: /Nguyễn Hà Linh/ }).first()).toBeVisible();
   const downloadPromise = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Xuất Excel' }).click();
+  await page.getByRole('button', { name: 'Xuất kết quả đang lọc' }).click();
   const download = await downloadPromise;
-  expect(download.suggestedFilename()).toBe('worksync-bang-cong.xlsx');
+  expect(download.suggestedFilename()).toBe('WorkSync-BangCong-Loc-2026-11-01_2026-11-30.xlsx');
   const bytes = await page.evaluate(async () => {
     const output = Reflect.get(window, 'worksyncWorkbookProbe') as Blob;
     return Array.from(new Uint8Array(await output.arrayBuffer()));
@@ -413,5 +413,26 @@ test('bảng công: lọc tháng và tải tệp XLSX', async ({ page, browserNa
     && process.env.WS_ALLOW_BLOCKED_CHROMIUM_DOWNLOAD === '1';
   const failure = await download.failure();
   expect(expectedSandboxCancel ? [null, 'canceled'] : [null]).toContain(failure);
+
+  await page.getByLabel('Lọc theo trạng thái').selectOption('late');
+  await page.getByLabel('Kỳ bảng công').fill('2026-11');
+  await page.getByRole('combobox', { name: 'Nhóm', exact: true }).selectOption('Vận hành');
+  await page.getByRole('combobox', { name: 'Nhân viên trong kỳ', exact: true }).selectOption('emp1');
+  await page.getByRole('button', { name: 'Rà soát tháng' }).click();
+  const review = page.getByRole('region', { name: 'Bảng công cuối tháng' });
+  await expect(review.getByRole('status')).toContainText('1 nhân viên');
+  await expect(review.getByRole('status')).toContainText('mục cần xử lý');
+  const monthlyDownload = page.waitForEvent('download');
+  await review.getByRole('button', { name: 'Tải bản đối soát Excel' }).click();
+  expect((await monthlyDownload).suggestedFilename()).toBe('WorkSync-BangCong-2026-11-DoiSoat.xlsx');
+  const monthlyBytes = await page.evaluate(async () => {
+    const output = Reflect.get(window, 'worksyncWorkbookProbe') as Blob;
+    return Array.from(new Uint8Array(await output.arrayBuffer()));
+  });
+  const monthly = unzipSync(new Uint8Array(monthlyBytes));
+  expect(strFromU8(monthly['xl/workbook.xml'])).toContain('Tổng hợp tháng');
+  const monthlyDetail = strFromU8(monthly['xl/worksheets/sheet2.xml']);
+  expect(monthlyDetail).toContain('Ca chiều');
+  expect(monthlyDetail).not.toContain('Lê Anh Tuấn');
 });
 

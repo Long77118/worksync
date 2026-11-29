@@ -10,7 +10,7 @@ import { approved, proof, punch, punchOptions, register, registrationOptions, se
 import { currentActor, audit, datedWork, workState } from './records';
 import { matchNetwork, networkPolicy, sourceIp } from './network';
 import {
-  addEmployee, assignShift, directAdjust, removeAssignment, removeAttendance, removeEmployee, removeNetwork, removeShift,
+  addEmployee, assignShift, directAdjust, monthlyTimesheet, removeAssignment, removeAttendance, removeEmployee, removeNetwork, removeShift,
   rescheduleAssignment, reviewAdjustment, reviewDevice, revokeDevice,
   saveNetwork, saveSettings, saveShift, securityHistory, snapshot, updateEmployee,
 } from './admin';
@@ -164,6 +164,13 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
     await next();
   });
   app.get('/v1/admin/snapshot', async c => c.json(await snapshot(c.var.db, range(c), c.var.ip)));
+  app.get('/v1/admin/timesheet/month', async c => {
+    const month = z.iso.date().safeParse((c.req.query('month') ?? '') + '-01');
+    if (!month.success || !/^[1-9]\d{3}-/.test(month.data) || month.data.startsWith('9999-12')) {
+      throw new AppError(400, 'INPUT', 'Hãy chọn kỳ bảng công theo tháng.');
+    }
+    return c.json(await monthlyTimesheet(c.var.db, month.data.slice(0, 7)));
+  });
   app.get('/v1/admin/audit', async c => c.json(await securityHistory(c.var.db, range(c))));
   app.get('/v1/admin/network/test', async c => c.json({ ip: c.var.ip, match: matchNetwork(c.var.ip, await networkPolicy(c.var.db)) }));
   app.post('/v1/admin/employees', async c => c.json(await addEmployee(c.env, c.var.db, c.var.actor, await body(c, employeeForm)), 201));

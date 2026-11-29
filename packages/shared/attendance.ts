@@ -14,6 +14,12 @@ export function dayOffset(date: string, days: number): string {
   value.setUTCDate(value.getUTCDate() + days);
   return value.toISOString().slice(0, 10);
 }
+export function monthDates(month: string) {
+  const from = month + '-01';
+  const next = new Date(from + 'T00:00:00Z');
+  next.setUTCMonth(next.getUTCMonth() + 1);
+  return { from, to: dayOffset(next.toISOString().slice(0, 10), -1) };
+}
 export const workDates = (now: string) => {
   const today = workDate(now);
   return [-2, -1, 0, 1].map(offset => dayOffset(today, offset));

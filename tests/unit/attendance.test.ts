@@ -3,7 +3,8 @@ import { assignmentFor, assignmentKey, calculate, chooseAction, instant, recordS
 import { assignmentForm } from '../../packages/validation';
 import { matchNetwork, normalizeCidr, sourceIp } from '../../apps/api/src/network';
 import type { Env } from '../../apps/api/src/models';
-import { timesheetRows, workbook } from '../../apps/web/src/excel';
+import { monthlyWorkbook, timesheetRows, workbook } from '../../apps/web/src/excel';
+import { reconcileMonth } from '../../apps/web/src/timesheet-report';
 import { strFromU8, unzipSync } from 'fflate';
 
 const day = '2026-11-27';
@@ -146,5 +147,37 @@ it('xuất từng ca và ghi tổng phút của người trong ngày đúng mộ
   expect(sheet).toContain('<c r="K2"><v>540</v></c>');
   expect(sheet).toContain('<c r="K3" t="inlineStr">');
   expect(sheet).toContain('<c r="K4"><v>480</v></c>');
+  const filtered = strFromU8(unzipSync(workbook(timesheetRows(entries.slice(0, 1), records, uid => uid)))['xl/worksheets/sheet1.xml']);
+  expect(filtered).toContain('<c r="K2"><v>240</v></c>');
+});
+
+it('tổng hợp tháng từ chi tiết và giữ ngày giờ ca đêm qua tháng trong ô Excel', () => {
+  const night = assignmentFor(shift, 'u1', '2026-11-30', 2);
+  const morning = assignmentFor({ ...shift, name: 'Sáng', start: '08:00', end: '12:00' }, 'u1', night.date);
+  const missing = assignmentFor(shift, 'u1', day);
+  const report = reconcileMonth({
+    month: '2026-11', generatedAt: '2026-12-01T01:00:00.000Z',
+    staff: [{ id: 'u1', name: 'Cùng tên', team: 'A', createdAt: '2026-01-01T00:00:00Z' },
+      { id: 'u2', name: 'Cùng tên', team: 'B', createdAt: '2026-01-01T00:00:00Z' }],
+    assignments: [night, morning, missing],
+    records: [calculate(night, night.startsAt, night.endsAt, true), calculate(morning, morning.startsAt, morning.endsAt)],
+    pendingAdjustments: [{ id: missing.id, userId: 'u1', date: day }],
+    approvedLeave: [{ userId: 'u1', date: '2026-11-29' }, { userId: 'u1', date: '2026-11-29' }],
+  }, { team: 'A', employeeId: '' });
+  expect(report.activePeriod).toBe(false);
+  expect(report.employees).toMatchObject([{ id: 'u1', worked: 720, planned: 3, complete: 2, leaves: 1, flagged: 1 }]);
+  expect(report.pendingRows).toMatchObject([{ status: 'Thiếu giờ vào', adjustment: 'Chờ điều chỉnh', worked: undefined }]);
+  const files = unzipSync(monthlyWorkbook(report));
+  expect(strFromU8(files['xl/workbook.xml'])).toContain('name="Tổng hợp tháng"');
+  expect(strFromU8(files['xl/workbook.xml'])).toContain('name="Chi tiết đối soát"');
+  const summary = strFromU8(files['xl/worksheets/sheet1.xml']);
+  expect(summary).toContain('<c r="F6" s="4"><v>0.5</v></c>');
+  expect(summary).not.toContain('>u2<');
+  const detail = strFromU8(files['xl/worksheets/sheet2.xml']);
+  expect(detail).toContain('<c r="L6"/>');
+  expect(detail).toContain('Nghỉ đã duyệt');
+  expect(detail).toContain('Đã điều chỉnh');
+  const time = (cell: string) => Number(detail.match(new RegExp('r="' + cell + '" s="3"><v>([0-9.]+)'))?.[1]);
+  expect(Math.floor(time('K9')) - Math.floor(time('J9'))).toBe(1);
 });
 

@@ -1,11 +1,11 @@
 import type { z } from 'zod';
 import type {
-  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, LeaveRequest, Settings, Shift, User,
+  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, LeaveRequest, MonthlyTimesheet, Settings, Shift, User,
 } from '../../../packages/types';
 import { employeeAuthEmail } from '../../../packages/shared/accounts';
-import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentSlots, calculate, dayOffset, instant, matchesAttendanceTimes, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
+import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentSlots, calculate, dayOffset, instant, matchesAttendanceTimes, monthDates, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
 import type { adminAdjustmentForm, assignmentForm, attendanceDeleteForm, decisionForm, employeeForm, employeeUpdate, networkForm, rescheduleForm, shiftForm } from '../../../packages/validation';
-import { audit, currentActor, datedWork, defaultSettings, requireSeparateWorkedTime, settingsPath } from './records';
+import { audit, currentActor, dated, datedWork, defaultSettings, requireSeparateWorkedTime, settingsPath } from './records';
 import { changeAccount, createAccount, lookupAccount, type Actor } from './identity';
 import { deviceRequestPath, deviceView, retire } from './device';
 import { matchNetwork, NETWORK_PATH, networkPolicy, normalizeCidr } from './network';
@@ -55,6 +55,20 @@ export async function snapshot(db: Database, range: { from: string; to: string }
     leaveRequests: unique(pendingLeaveRequests, recentLeaveRequests),
     audits, networks, shifts, settings: settings ?? defaultSettings, sourceIp,
     networkHistory: [...networkEdits, ...networkDeletions].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100),
+  };
+}
+export async function monthlyTimesheet(db: Database, month: string): Promise<MonthlyTimesheet> {
+  const range = monthDates(month);
+  const generatedAt = iso();
+  const [users, work, requests, leaves] = await Promise.all([
+    db.query<User>('users', { filters: [eq('role', 'employee')] }), datedWork(db, range, undefined, generatedAt),
+    dated<AttendanceRequest>(db, 'attendanceRequests', range), dated<LeaveRequest>(db, leaveCollection, range),
+  ]);
+  return {
+    month, generatedAt, ...work,
+    staff: users.map(({ id, name, team, createdAt, deletedAt }) => ({ id, name, team, createdAt, deletedAt })),
+    pendingAdjustments: requests.filter(row => row.status === 'pending').map(({ id, userId, date }) => ({ id, userId, date })),
+    approvedLeave: leaves.filter(row => row.status === 'approved').map(({ userId, date }) => ({ userId, date })),
   };
 }
 export function securityHistory(db: Database, range: { from: string; to: string }) {

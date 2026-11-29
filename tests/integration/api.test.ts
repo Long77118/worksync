@@ -193,6 +193,32 @@ describe('Xác thực và phân quyền API', () => {
     expect(await db.query('attendance')).toHaveLength(0);
   });
 });
+describe('Bảng công tháng', () => {
+  it('chỉ cho quản trị đọc cả kỳ, gồm ca đêm cuối tháng, đơn nghỉ và điều chỉnh chờ duyệt', async () => {
+    const path = '/admin/timesheet/month?month=2026-11';
+    expect((await api(path)).status).toBe(403);
+    expect((await api('/admin/timesheet/month?month=2026-13', { as: 'adm' })).status).toBe(400);
+    const night = assignmentFor({ id: 'night', name: 'Ca đêm', start: '22:00', end: '06:00', graceMinutes: 0 }, employee.id, '2026-11-30', 2);
+    const december = { ...assignment, id: 'december', date: '2026-12-01' };
+    db.data.set('shiftAssignments/' + night.id, night);
+    db.data.set('shiftAssignments/' + december.id, december);
+    db.data.set('attendance/' + night.id, calculate(night, night.startsAt, night.endsAt));
+    db.data.set('attendanceRequests/' + night.id, { id: night.id, userId: employee.id, date: night.date, status: 'pending', reason: 'private note' });
+    db.data.set('leaveRequests/leave1', { id: 'leave1', userId: employee.id, date: '2026-11-01', status: 'approved', reason: 'private note' });
+    db.data.set('leaveRequests/leave2', { id: 'leave2', userId: employee.id, date: '2026-11-02', status: 'pending' });
+    db.data.set('leaveRequests/leave3', { id: 'leave3', userId: employee.id, date: '2026-12-01', status: 'approved' });
+    const result = await api(path, { as: 'adm' });
+    expect(result.status).toBe(200);
+    const data = await result.json();
+    expect(data).toMatchObject({ month: '2026-11', staff: [{ id: employee.id }],
+      assignments: [{ id: assignment.id }, { id: night.id }], records: [{ assignmentId: night.id, checkOut: night.endsAt, workedMinutes: 480 }],
+      pendingAdjustments: [{ id: night.id, userId: employee.id, date: night.date }],
+      approvedLeave: [{ userId: employee.id, date: '2026-11-01' }] });
+    expect(JSON.stringify(data)).not.toContain('private note');
+    expect(JSON.stringify(data)).not.toContain(employee.email);
+  });
+});
+
 describe('Cấp tài khoản nhân viên bằng số điện thoại', () => {
   const resetPath = '/admin/employees/emp/reset-password';
   const resetInput = { password: 'Mật khẩu mẫu 123', operationId: '8d84096a-4e88-4609-bffd-e62dab1c695f' };

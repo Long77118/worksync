@@ -84,3 +84,12 @@ export interface AdminSnapshot extends Dashboard {
   sourceIp: string | null;
   networkHistory?: Audit[];
 }
+export interface MonthlyTimesheet {
+  month: string;
+  generatedAt: string;
+  staff: Pick<User, 'id' | 'name' | 'team' | 'createdAt' | 'deletedAt'>[];
+  assignments: Assignment[];
+  records: Attendance[];
+  pendingAdjustments: Pick<AttendanceRequest, 'id' | 'userId' | 'date'>[];
+  approvedLeave: Pick<LeaveRequest, 'userId' | 'date'>[];
+}

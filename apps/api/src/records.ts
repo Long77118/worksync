@@ -52,14 +52,14 @@ export async function workState(db: Reader, userId: string, now: string) {
   }
   return { assignments, records, ...chooseAction(assignments, records, now) };
 }
-export async function datedWork(db: Reader, range: { from: string; to: string }, uid?: string) {
+export async function datedWork(db: Reader, range: { from: string; to: string }, uid?: string, now = iso()) {
   const [records, schedule] = await Promise.all([
     dated<Attendance>(db, 'attendance', range, uid),
     // An overnight shift can still be open when an early shift two days later opens check-in.
     dated<Assignment>(db, 'shiftAssignments', { from: range.from, to: dayOffset(range.to, 2) }, uid),
   ]);
   return {
-    records: recordsWithMissingOut(records, schedule, iso()),
+    records: recordsWithMissingOut(records, schedule, now),
     assignments: schedule.filter(row => row.date <= range.to).map(row => ({ ...row, slot: row.slot ?? 1 })),
   };
 }

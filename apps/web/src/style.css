@@ -180,6 +180,17 @@ svg { flex-shrink:0; }
 .admin-result-summary,.admin-pagination { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:10px 14px; color:var(--muted); font-size:12px; border-block-start:1px solid var(--line); }
 .admin-result-summary strong { color:var(--ink); }
 .admin-records .filters select { max-width:100%; }
+.monthly-timesheet { padding:16px; }
+.monthly-timesheet > h2 { margin:0 0 10px; }
+.monthly-timesheet .filters { border:0; padding:0; margin:0; min-inline-size:0; }
+.monthly-timesheet .filters label { display:grid; min-width:0; gap:5px; font-size:12px; }
+.monthly-timesheet .filters select { max-width:100%; }
+.monthly-timesheet .filters button { align-self:end; }
+.monthly-timesheet-review { border-top:1px solid var(--line); margin-top:14px; padding-top:12px; }
+.monthly-timesheet-review p { margin:0 0 10px; color:var(--soft); }
+.monthly-timesheet-review details { margin-bottom:12px; }
+.monthly-timesheet-review summary { cursor:pointer; font-weight:600; }
+.monthly-timesheet-review .table-scroll { max-height:360px; margin-top:8px; }
 .attendance-actions { flex-wrap:wrap; }
 .rotation-settings { padding:16px; }
 .rotation-settings summary { cursor:pointer; font-weight:700; }

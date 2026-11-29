@@ -1,11 +1,11 @@
 import {
   adjustmentBaseVersion, adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, calculate, chooseAction, dayOffset, instant, matchesAttendanceTimes, missedCheckouts, overlapsAssignment,
-  recordsWithMissingOut, requestedTimesFit, workedOverlap, workDate, workDates,
+  monthDates, recordsWithMissingOut, requestedTimesFit, workedOverlap, workDate, workDates,
 } from '../../../packages/shared/attendance';
 import { canonicalCidr, matchNetwork } from '../../../packages/shared/network';
 import { lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon } from '../../../packages/shared/rotations';
 import type {
-  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, LeaveRequest, Network, Role, RotationConfig, Session, Settings, Shift, ShiftRotation, User,
+  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, LeaveRequest, MonthlyTimesheet, Network, Role, RotationConfig, Session, Settings, Shift, ShiftRotation, User,
 } from '../../../packages/types';
 import { adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, leaveDecisionForm, leaveForm, networkForm, rescheduleForm, rotationConfig, rotationSaveForm } from '../../../packages/validation';
 import type { Call, Client } from './client';
@@ -270,6 +270,21 @@ export function demoClient(): Client {
     }
     const [, scope, collection, id, operation] = path.pathname.split('/');
     if (role !== 'admin' || scope !== 'admin') throw new UIError('Cần quyền quản trị.');
+    if (collection === 'timesheet' && id === 'month') {
+      const month = path.searchParams.get('month') ?? '';
+      if (!/^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(month) || month === '9999-12') throw new UIError('Hãy chọn kỳ bảng công theo tháng.');
+      const { from, to } = monthDates(month);
+      const within = ({ date }: { date: string }) => date >= from && date <= to;
+      const generatedAt = now();
+      const result: MonthlyTimesheet = {
+        month, generatedAt, staff: data.staff.map(({ id, name, team, createdAt, deletedAt }) => ({ id, name, team, createdAt, deletedAt })),
+        assignments: data.assignments.filter(within),
+        records: recordsWithMissingOut(data.attendance.filter(within), data.assignments, generatedAt),
+        pendingAdjustments: data.attendanceRequests.filter(row => within(row) && row.status === 'pending').map(({ id, userId, date }) => ({ id, userId, date })),
+        approvedLeave: data.leaveRequests.filter(row => within(row) && row.status === 'approved').map(({ userId, date }) => ({ userId, date })),
+      };
+      return structuredClone(result) as T;
+    }
     if (collection === 'snapshot') {
       const { records, assignments } = attendanceInRange();
       const staff = data.staff.map(u => u.deletedAt ? { ...u, phone: undefined, email: undefined } : u);
