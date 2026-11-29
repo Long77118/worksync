@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Fingerprint, LogIn, LogOut, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
+import { ArrowRight, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Fingerprint, LogOut, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
+import '@fontsource/nunito/latin-600.css';
+import '@fontsource/nunito/latin-700.css';
+import '@fontsource/nunito/latin-800.css';
+import '@fontsource/nunito/vietnamese-600.css';
+import '@fontsource/nunito/vietnamese-700.css';
+import '@fontsource/nunito/vietnamese-800.css';
 import type { Assignment, Attendance, AttendanceRequest, EmployeeHome, LeaveRequest, Session } from '../../../packages/types';
 import { employeePasswordMin, passwordMax } from '../../../packages/shared/accounts';
 import { dayOffset, duration, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
@@ -8,7 +14,7 @@ import { adjustmentFields, adjustmentInput } from './admin';
 import { CompletedWorkNotification, NotificationControls } from './notifications';
 import { attendanceView, employeeShiftStatus } from './attendance-view';
 import { Status, statusFor } from './overview';
-import { asText, Avatar, Badge, dd, Empty, hm, Loading, longDate, type ModalContent, Notice, PageTitle, queryDays, shiftLabel, Table } from './ui';
+import { asText, Avatar, Badge, dd, Empty, hm, Loading, longDate, Mascot, type ModalContent, Notice, PageTitle, queryDays, shiftLabel, Table } from './ui';
 
 export const employeeTitle: Record<string, string> = { home: 'Chấm công', history: 'Lịch sử', leave: 'Xin nghỉ', myDevice: 'Thiết bị', profile: 'Hồ sơ' };
 interface Props {
@@ -29,6 +35,24 @@ function useServerClock(server: string) {
 }
 function shiftHours(shift: Assignment) {
   return hm(shift.startsAt) + ' – ' + hm(shift.endsAt) + (workDate(shift.startsAt) !== workDate(shift.endsAt) ? ' hôm sau' : '');
+}
+export function ShiftList({ shifts, today, ready, onAdjust }: {
+  shifts: ReturnType<typeof attendanceView>['shifts']; today: string; ready?: string;
+  onAdjust(shift: Assignment, row?: Attendance): void;
+}) {
+  if (!shifts.length) return <Empty>Lịch hôm nay đang trống.</Empty>;
+  return <ul className="employee-shifts" aria-label="Các ca hôm nay">{shifts.map(({ shift, row, status, opens }, index) => (
+    <li key={shift.id} data-color={index % 3}>
+      <span className="employee-shift-number" aria-label={'Ca ' + (shift.slot ?? index + 1)}>{shift.slot ?? index + 1}</span>
+      <div className="employee-shift-info"><strong>{shift.name}</strong>
+        <p>{shiftHours(shift)}{shift.date !== today ? ' · Ngày công ' + dd(shift.date) : ''}</p>
+        {row?.checkIn && <p>Vào {hm(row.checkIn)}{row.checkOut && ' · Ra ' + hm(row.checkOut)}</p>}
+        {(status === 'missing-in' || status === 'missing-out') && <button className="link-button" type="button" onClick={() => onAdjust(shift, row)}>Gửi điều chỉnh</button>}
+      </div>
+      <span className="employee-shift-state">{shift.id === ready ? 'Sẵn sàng vào ca' : status === 'scheduled' ? 'Mở lúc ' + hm(opens)
+        : status === 'working' ? 'Đang làm' : status === 'closed' ? 'Đã xong' : employeeShiftStatus[status]}</span>
+    </li>
+  ))}</ul>;
 }
 function Home({ client, session, home, online, navigate, refresh, refreshing, open }: Props) {
   const [busy, setBusy] = useState(false);
@@ -88,63 +112,59 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
     ? next.shift.name + ' bắt đầu lúc ' + hm(next.shift.startsAt) + '. Bạn có thể chấm vào từ ' + hm(next.opens) + '.'
     : missing.length ? 'Kiểm tra lượt chấm còn thiếu trong lịch hôm nay.' : undefined;
   return <>
-    <div className="attendance-heading">
-      <PageTitle title={'Xin chào, ' + session.user.name.trim().split(/\s+/).at(-1) + '!'} subtitle={longDate(now)} />
-      <span className="attendance-clock"><Clock3 size={16} aria-hidden="true" /><time dateTime={now} aria-label={hm(now) + ' giờ Việt Nam'}>{hm(now)}</time></span>
-    </div>
-    <div className="attendance-layout">
-      <div className="attendance-primary">
-        <section className={'attendance-ticket' + (blocked ? ' attendance-ticket-blocked' : '')} aria-labelledby="attendance-action-title">
-          <div className="ticket-top">
-            <span className="ticket-label">{action ? 'Ca hiện tại' : next ? 'Ca tiếp theo' : 'Chấm công'}</span>
-            {action && current && <Badge tone={action === 'out' ? 'green' : 'blue'}>{action === 'out' ? 'Đang trong ca' : 'Có thể chấm vào'}</Badge>}
-          </div>
-          <h2 id="attendance-action-title">{headline}</h2>
-          {detail && <p className="ticket-detail">{detail}</p>}
-          {action === 'out' && current?.row && <p className="ticket-entry">Vào lúc <b>{hm(current.row.checkIn)}</b>
-            {' · Đã làm ' + duration(Math.max(0, Math.floor((clock - workedFrom(current.row)) / MINUTE)))}</p>}
-          {action && <button className="button primary punch" disabled={blocked || busy} onClick={() => void recordTime()}>
-            {busy || confirmation ? <Fingerprint size={22} className={busy ? 'pulse' : undefined} /> : action === 'out' ? <LogOut size={20} /> : <LogIn size={20} />}
-            {busy ? 'Đang xác minh…' : confirmation ? 'Xác minh passkey' : action === 'out' ? 'Chấm công ra ca' : 'Chấm công vào ca'}
-          </button>}
-          {action && !blocked && !client.demo && <p className="ticket-helper">{confirmation ? 'Bấm xác minh để ghi giờ cho ca này.' : 'WorkSync sẽ yêu cầu xác minh bằng passkey.'}</p>}
-          {blocked && <div className="attendance-connection" role="status"><Wifi size={19} aria-hidden="true" /><div>
-            <p>{!online ? 'Mất Internet. WorkSync chưa thể xác thực chấm công.' : 'Thiết bị chưa kết nối mạng làm việc được phép.'}</p>
-            {online && session.sourceIp && <p>IP hiện tại <code>{session.sourceIp}</code>. Bạn có thể gửi IP này cho quản trị viên.</p>}
-            <button className="link-button" type="button" onClick={refresh} disabled={!online || refreshing}>
-              {refreshing ? 'Đang kiểm tra…' : 'Kiểm tra lại kết nối'}
-            </button>
-          </div></div>}
-          {error && <p className="form-error" role="alert">{error}</p>}
-        </section>
-        {receipt && <section className={'punch-receipt' + (receiptMatches ? ' punch-receipt-new' : '')} aria-label="Lượt chấm gần nhất" role="status" key={receipt.at}>
-          <span className="receipt-icon"><Check size={20} strokeWidth={2.7} /></span>
-          <div><strong>{receipt.row.checkOut ? 'Đã ra ca lúc ' : 'Đã vào ca lúc '}{hm(receipt.at)}</strong>
-            <p>{receipt.row.shiftName}{receipt.row.date !== today ? ' · Ngày công ' + dd(receipt.row.date) : ''}
-              {receiptMatches && receipt.row.checkOut ? ' · Xong ca rồi, nghỉ tay chút nha!' : ''}</p></div>
-        </section>}
-      </div>
-      <section className="card day-schedule">
-        <div className="card-head"><h2><CalendarDays size={18} aria-hidden="true" />Lịch làm hôm nay</h2>
-          <button className="link-button" onClick={() => navigate('history')}>Lịch sử chấm công</button></div>
-        {shifts.length ? <ul className="shift-track">{shifts.map(({ shift, row, status }) => (
-          <li key={shift.id} data-status={status}>
-            <span className="track-mark" aria-hidden="true">{status === 'closed' ? <Check size={13} /> : <span />}</span>
-            <div><strong>{shift.name}</strong><p>{shiftHours(shift)}{shift.date !== today ? ' · Ngày công ' + dd(shift.date) : ''}</p>
-              {row?.checkIn && <p className="track-stamps">Vào {hm(row.checkIn)}{row.checkOut && ' · Ra ' + hm(row.checkOut)}</p>}
-              {(status === 'missing-in' || status === 'missing-out') && <button className="link-button" onClick={() => openAdjustment(client, open, [shift], row)}>Gửi điều chỉnh</button>}
-            </div><span className="track-state">{shift.id === current?.shift.id && action === 'in' ? 'Có thể chấm vào' : employeeShiftStatus[status]}</span>
-          </li>
-        ))}</ul> : <Empty>Lịch hôm nay đang trống.</Empty>}
-        {shifts.length > 0 && <p className="schedule-total">Tổng giờ các ca đã chấm ra <strong>{duration(completedMinutes)}</strong></p>}
+    <header className="employee-welcome">
+      <div><h1>Xin chào, {session.user.name.trim().split(/\s+/).at(-1)}!</h1>
+        <p>{longDate(now)}</p><p className="employee-wish">Chúc bạn một ngày làm việc vui vẻ!</p></div>
+      <Mascot mood={shifts.length ? 'wave' : 'rest'} />
+    </header>
+    <div className="employee-day-basics">
+      <section className="card employee-clock-card" aria-label="Đồng hồ">
+        <span><Clock3 size={17} aria-hidden="true" /> Giờ Việt Nam</span>
+        <time dateTime={now}>{hm(now)}</time>
+      </section>
+      <section className="employee-trust" aria-label="Trạng thái chấm công">
+        <span className={blocked ? 'employee-chip employee-chip-wait' : 'employee-chip'}><Wifi size={16} aria-hidden="true" />
+          {blocked ? 'Mạng chưa xác minh' : 'Wi-Fi công ty'}</span>
+        <span className="employee-chip"><ShieldCheck size={16} aria-hidden="true" /> Thiết bị đã duyệt</span>
       </section>
     </div>
-    <section className="attendance-trust" aria-label="Trạng thái chấm công">
-      <span><ShieldCheck size={17} /> Thiết bị đã duyệt</span>
-      <span><Wifi size={17} /> {online && session.networkAllowed ? 'Mạng đã xác minh' : 'Mạng chưa xác minh'}</span>
-      <span>{session.workplaceName}</span>
+    {blocked && <div className="attendance-connection" role="status"><Wifi size={19} aria-hidden="true" /><div>
+      <p>{!online ? 'Mất Internet. WorkSync chưa thể xác thực chấm công.' : 'Thiết bị chưa kết nối mạng làm việc được phép.'}</p>
+      {online && session.sourceIp && <p>IP hiện tại <code>{session.sourceIp}</code>. Bạn có thể gửi IP này cho quản trị viên.</p>}
+      <button className="link-button" type="button" onClick={refresh} disabled={!online || refreshing}>
+        {refreshing ? 'Đang kiểm tra…' : 'Kiểm tra lại kết nối'}
+      </button>
+    </div></div>}
+    <section className="card day-schedule employee-today" aria-labelledby="attendance-action-title">
+      <div className="card-head"><h2 id="attendance-action-title"><CalendarDays size={19} aria-hidden="true" />Ca làm hôm nay</h2>
+        <button className="link-button" type="button" onClick={() => navigate('leave')}>Xin nghỉ</button></div>
+      <div className="employee-day-message">
+        <h3>{headline}</h3>
+        {detail && <p>{detail}</p>}
+        {action === 'out' && current?.row && <p>Vào lúc <b>{hm(current.row.checkIn)}</b>
+          {' · Đã làm ' + duration(Math.max(0, Math.floor((clock - workedFrom(current.row)) / MINUTE)))}</p>}
+      </div>
+      <ShiftList shifts={shifts} today={today} ready={action === 'in' ? shift?.id : undefined}
+        onAdjust={(entry, row) => openAdjustment(client, open, [entry], row)} />
+      {shifts.length > 0 && <p className="schedule-total">Tổng giờ các ca đã chấm ra <strong>{duration(completedMinutes)}</strong></p>}
     </section>
+    {receipt && <section className={'punch-receipt' + (receiptMatches ? ' punch-receipt-new' : '')} aria-label="Lượt chấm gần nhất" role="status" key={receipt.at}>
+      <span className="receipt-icon"><Check size={20} strokeWidth={2.7} aria-hidden="true" /></span>
+      <div><strong>{receipt.row.checkOut ? 'Đã ra ca lúc ' : 'Đã vào ca lúc '}{hm(receipt.at)}</strong>
+        <p>{receipt.row.shiftName}{receipt.row.date !== today ? ' · Ngày công ' + dd(receipt.row.date) : ''}
+          {receiptMatches && receipt.row.checkOut ? ' · Xong ca rồi, nghỉ tay chút nha!' : ''}</p></div>
+    </section>}
     <CompletedWorkNotification client={client} now={session.now} />
+    <div className="employee-punch-dock">
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <button className="button primary punch employee-punch" disabled={!action || blocked || busy} onClick={() => void recordTime()}>
+        <Fingerprint size={24} className={busy ? 'pulse' : undefined} aria-hidden="true" />
+        {busy ? 'Đang xác minh…' : confirmation ? 'Xác minh passkey' : action === 'out' ? 'Chấm công ra ca'
+          : action === 'in' ? 'Chấm công vào ca' : next ? 'Chưa đến giờ chấm công' : 'Không có lượt chấm'}
+      </button>
+      <p>{action && !blocked ? (confirmation ? 'Chạm để mở xác minh passkey.' : 'Sau khi chạm, mở khóa bằng vân tay hoặc khuôn mặt để xác nhận.')
+        : blocked ? 'Kết nối mạng làm việc để chấm công.' : next ? 'Mở lúc ' + hm(next.opens) : 'Các ca cần kiểm tra có trong lịch phía trên.'}</p>
+    </div>
   </>;
 }
 function openAdjustment(client: Client, open: Props['open'], shifts: Assignment[], row?: Attendance) {

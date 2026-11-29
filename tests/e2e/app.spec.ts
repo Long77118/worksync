@@ -194,7 +194,7 @@ test('nhân viên: nút chấm công bấm được ngay ở 360 px và giữ bi
   await expect(receipt).toContainText('Đã ra ca lúc');
   await expect(receipt).toContainText('Ca sáng');
   await page.getByRole('button', { name: 'Lịch sử', exact: true }).click();
-  await page.getByRole('button', { name: 'Chấm công', exact: true }).click();
+  await page.getByRole('button', { name: 'Trang chủ', exact: true }).click();
   await expect(receipt).toContainText('Đã ra ca lúc');
 });
 test('quản trị: menu và hộp thoại điều hướng được bằng bàn phím', async ({ page }) => {

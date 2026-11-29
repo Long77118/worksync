@@ -23,6 +23,21 @@ export function Avatar({ name, color = 0, small = false }: { name: string; color
 export function Brand() {
   return <div className="brand"><span className="mark"><Activity size={22} strokeWidth={2.6} /></span><b>Work<span>Sync</span></b></div>;
 }
+export function Mascot({ mood = 'wave' }: { mood?: 'wave' | 'happy' | 'rest' }) {
+  const labels = { wave: 'Linh vật WorkSync vẫy tay', happy: 'Linh vật WorkSync mỉm cười', rest: 'Linh vật WorkSync đang nghỉ' };
+  return <svg className="employee-mascot" viewBox="0 0 92 92" role="img" aria-label={labels[mood]}>
+    <ellipse cx="46" cy="84" rx="26" ry="5" fill="var(--mascot-shadow, #F3DCCB)" />
+    <path d="M18 52c0-20 12-34 28-34s28 14 28 34c0 14-12 26-28 26S18 66 18 52z" fill="#FFD9C2" />
+    <path d="M40 20c1-6 5-9 9-9 0 4-2 7-5 9z" fill="#7BC9A9" />
+    {mood === 'wave' ? <g fill="#3A2E39"><circle cx="37" cy="50" r="3.6" /><circle cx="55" cy="50" r="3.6" /></g>
+      : <path d={mood === 'happy' ? 'M33 51q4-7 8 0m10 0q4-7 8 0' : 'M33 49q4 5 8 0m10 0q4 5 8 0'}
+        fill="none" stroke="#3A2E39" strokeWidth="2.6" strokeLinecap="round" />}
+    <g fill="#FFB1A3"><ellipse cx="29" cy="58" rx="5" ry="3.2" /><ellipse cx="63" cy="58" rx="5" ry="3.2" /></g>
+    <path d={mood === 'rest' ? 'M43 60q3 3 6 0' : 'M40 59q6 6 12 0'} fill="none" stroke="#3A2E39" strokeWidth="2.6" strokeLinecap="round" />
+    {mood !== 'rest' && <path d={mood === 'wave' ? 'M72 46q10-6 12-17' : 'M72 47q9-5 12-13M20 47q-9-5-12-13'}
+      fill="none" stroke="#FFD9C2" strokeWidth="7" strokeLinecap="round" />}
+  </svg>;
+}
 export function Badge({ tone = 'gray', children, dot = true }: { tone?: string; children: ReactNode; dot?: boolean }) {
   return <span className={'badge badge-' + tone}>{dot && <i />}{children}</span>;
 }
