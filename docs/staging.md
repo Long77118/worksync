@@ -89,4 +89,8 @@ npx wrangler d1 execute D1_ID --remote --file=apps/api/migrations/0001_documents
 3. Đặt `WORKSYNC_STAGING_DATA_MODE=d1` và chạy **Deploy staging**. Đợi `/health` báo `database: "d1"`. Thử với quản trị viên và nhân viên đã duyệt thiết bị. Kiểm tra lịch thủ công và A/B, lịch sử và báo cáo tháng, mạng Wi-Fi, chấm vào/ra, điều chỉnh công và một thông báo thử trên thiết bị đã đăng ký.
 4. Nếu cần quay lại trước khi D1 có thay đổi nghiệp vụ, đặt `WORKSYNC_STAGING_DATA_MODE=firestore` và triển khai lại. Sau khi D1 đã nhận ghi, chuyển sang `maintenance` và đối chiếu phần phát sinh ở D1 trước khi quay lại Firestore để tránh mất giờ công mới.
 
-Ở D1, mỗi giao dịch kiểm tra phiên bản dữ liệu và ghi toàn bộ thay đổi trong cùng một batch SQL. Giao dịch đọc phiên bản cũ sẽ tự thử lại. Chỉ mục cho trường ngày, ca, trạng thái và thông báo nằm trong schema SQL. [Batch của D1](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch) · [Giới hạn của D1](https://developers.cloudflare.com/d1/platform/limits/)
+Ở D1, mỗi giao dịch kiểm tra các bản ghi đã đọc và tập kết quả truy vấn rồi ghi mọi thay đổi trong cùng một batch SQL. Giao dịch đọc dữ liệu đã đổi sẽ tự thử lại. Các lần ghi vẫn tăng phiên bản chung để tương thích với bản Worker cũ khi triển khai hoặc quay lui. Giữ cùng D1 nếu cần quay lại Worker trước đó. [Batch của D1](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch) · [Giới hạn của D1](https://developers.cloudflare.com/d1/platform/limits/)
+
+### Theo dõi độ ổn định
+
+Trong Workers Logs của `worksync-api-staging`, lọc `event = worksync.request`. Bản ghi gồm tên tuyến cố định, mã HTTP, mã lỗi ứng dụng, thời gian tổng, thời gian chuẩn bị database, thời gian xác thực và số lần thử lại giao dịch D1. Worker ghi log riêng cho các tuyến chính và tắt log tự động của toàn bộ yêu cầu. So sánh các lượt chấm trong cùng khung giờ trước và sau khi triển khai, chú ý số lượt lỗi, số lần D1 phải thử lại và các lượt chậm nhất.

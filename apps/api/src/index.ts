@@ -67,7 +67,7 @@ export function createApp(deps: Dependencies = { database, authenticate }) {
   const app = new Hono<Api>();
   app.use('*', async (c, next) => {
     const route = c.req.method + ' ' + c.req.path;
-    if (c.env.APP_ENV !== 'staging' || !timedRoutes.has(route)) return next();
+    if (c.env?.APP_ENV !== 'staging' || !timedRoutes.has(route)) return next();
     const start = Date.now();
     const timing: RequestTiming = { d1Retries: 0 };
     c.set('timing', timing);
