@@ -30,7 +30,8 @@ import {
 } from '../../../packages/validation';
 import { z } from 'zod';
 
-type Api = { Bindings: Env; Variables: { db: Database; actor: Actor; ip: string | null } };
+type RequestTiming = { databaseReadyMs?: number; authMs?: number; d1Retries: number };
+type Api = { Bindings: Env; Variables: { db: Database; actor: Actor; ip: string | null; timing?: RequestTiming } };
 type RequestContext = Context<Api>;
 const param = (c: RequestContext, name = 'id') => {
   const value = id.safeParse(c.req.param(name));
@@ -46,19 +47,36 @@ const binding = (c: RequestContext) => proof(c.env, c.req.raw.headers);
 const punchInput = z.object({ action }).strict();
 const reasonInput = z.object({ reason }).strict();
 const maxBody = 100_000;
+const timedRoutes = new Set([
+  'GET /health', 'GET /v1/session', 'GET /v1/employee/home', 'GET /v1/admin/snapshot', 'GET /v1/admin/timesheet/month',
+  'POST /v1/employee/punch/options', 'POST /v1/employee/punch/finish',
+  'POST /v1/device/register/options', 'POST /v1/device/register/finish',
+]);
 interface Dependencies {
-  database(env: Env): Database | Promise<Database>;
+  database(env: Env, onRetry?: () => void): Database | Promise<Database>;
   authenticate(env: Env, db: Database, token: string): Promise<Actor>;
 }
-async function database(env: Env): Promise<Database> {
+async function database(env: Env, onRetry?: () => void): Promise<Database> {
   if (env.WORKSYNC_DATA_MODE !== 'd1') return new Firestore(env);
   if (!env.WORKSYNC_D1) throw new AppError(503, 'CONFIG', 'Hệ thống chưa được cấu hình.');
-  const store = new D1Store(env.WORKSYNC_D1);
+  const store = new D1Store(env.WORKSYNC_D1, onRetry);
   await store.ready();
   return store;
 }
 export function createApp(deps: Dependencies = { database, authenticate }) {
   const app = new Hono<Api>();
+  app.use('*', async (c, next) => {
+    const route = c.req.method + ' ' + c.req.path;
+    if (c.env.APP_ENV !== 'staging' || !timedRoutes.has(route)) return next();
+    const start = Date.now();
+    const timing: RequestTiming = { d1Retries: 0 };
+    c.set('timing', timing);
+    await next();
+    const totalMs = Date.now() - start;
+    const code = c.error instanceof AppError ? c.error.code : c.error ? 'SERVER' : undefined;
+    c.header('Server-Timing', 'app;dur=' + totalMs);
+    console.info({ event: 'worksync.request', route, status: c.res.status, code, totalMs, ...timing });
+  });
   app.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
     c.header('X-Content-Type-Options', 'nosniff');
@@ -87,8 +105,15 @@ export function createApp(deps: Dependencies = { database, authenticate }) {
       throw new AppError(503, 'MAINTENANCE', 'WorkSync đang chuyển dữ liệu. Vui lòng thử lại sau.');
     }
     if (!(await c.env.API_LIMIT.limit({ key: ip ?? 'local' })).success) throw new AppError(429, 'LIMIT', 'Quá nhiều yêu cầu. Vui lòng thử lại sau.');
-    const db = await deps.database(c.env);
-    const actor = await deps.authenticate(c.env, db, token);
+    const timing = c.var.timing;
+    let db: Database;
+    let actor: Actor;
+    const dbStart = Date.now();
+    try { db = await deps.database(c.env, timing && (() => { timing.d1Retries++; })); }
+    finally { if (timing) timing.databaseReadyMs = Date.now() - dbStart; }
+    const authStart = Date.now();
+    try { actor = await deps.authenticate(c.env, db, token); }
+    finally { if (timing) timing.authMs = Date.now() - authStart; }
     if (!(await c.env.USER_LIMIT.limit({ key: actor.user.id })).success) throw new AppError(429, 'LIMIT', 'Quá nhiều yêu cầu. Vui lòng thử lại sau.');
     c.set('db', db);
     c.set('actor', actor);

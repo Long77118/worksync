@@ -31,6 +31,9 @@ workers_dev = true
 preview_urls = false
 [env.staging.vars]
 APP_ENV = "staging"
+[env.staging.observability.logs]
+enabled = true
+invocation_logs = false
 [[env.staging.ratelimits]]
 name = "API_LIMIT"
 namespace_id = "11021"

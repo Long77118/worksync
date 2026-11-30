@@ -48,7 +48,7 @@ function revisionConflict(error: unknown) {
 }
 
 export class D1Store implements Database {
-  constructor(private readonly binding: D1Binding) {}
+  constructor(private readonly binding: D1Binding, private readonly onRetry?: () => void) {}
 
   private async select<T>(sql: string, ...values: SqlValue[]) {
     try {
@@ -113,7 +113,10 @@ export class D1Store implements Database {
 
   async transaction<T>(operation: (tx: Transaction) => Promise<T>): Promise<T> {
     for (let attempt = 0; attempt < 4; attempt++) {
-      if (attempt) await new Promise(resolve => setTimeout(resolve, 25 * attempt + Math.random() * 25));
+      if (attempt) {
+        this.onRetry?.();
+        await new Promise(resolve => setTimeout(resolve, 25 * attempt + Math.random() * 25));
+      }
       const { revision } = await this.state();
       const writes: Statement[] = [];
       let value: T;
