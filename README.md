@@ -1,6 +1,6 @@
 # WorkSync
 
-Ứng dụng chấm công nội bộ cho cửa hàng và doanh nghiệp nhỏ. React và PWA chạy trên Cloudflare Pages. Hono chạy trên Cloudflare Workers, xác thực Firebase ID Token và truy cập Firestore qua REST.
+Ứng dụng chấm công nội bộ cho cửa hàng và doanh nghiệp nhỏ. React và PWA chạy trên Cloudflare Pages. Hono chạy trên Cloudflare Workers, xác thực Firebase ID Token. Worker hỗ trợ Firestore và có thể dùng Cloudflare D1 trên staging.
 
 ## Mở bản demo
 
@@ -16,6 +16,8 @@ Nếu PowerShell chặn `npm.ps1`, chạy các lệnh với `npm.cmd`. Mở đ�
 ## Thử trên điện thoại khi sửa code
 
 Xem [hướng dẫn staging GitHub → Cloudflare → Firebase](docs/staging.md) để giữ một URL HTTPS ổn định cho passkey và tự triển khai khi push lên nhánh staging.
+
+Xem [chuyển dữ liệu staging sang D1](docs/staging.md#chuyển-staging-sang-cloudflare-d1) để sao lưu Firestore, đối chiếu bản nhập và bật nguồn D1.
 
 ## Thiết lập ứng dụng thật
 

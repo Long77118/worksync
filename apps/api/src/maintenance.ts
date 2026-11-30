@@ -3,16 +3,16 @@ import type { Database } from './store';
 import { lt } from './store';
 import { iso } from './http';
 
-export async function cleanup(db: Database) {
+export async function cleanup(db: Database, maxBatches?: number) {
   const now = iso();
-  for (let batch = 0; batch < 8; batch++) {
+  for (let batch = 0; batch < (maxBatches ?? 8); batch++) {
     const challenges = await db.query<Challenge>('authChallenges', { filters: [lt('expiresAt', now)], limit: 150 });
     if (!challenges.length) break;
     await db.transaction(async tx => {
       for (const row of challenges) tx.delete('authChallenges/' + row.id);
     });
   }
-  for (let batch = 0; batch < 6; batch++) {
+  for (let batch = 0; batch < (maxBatches ?? 6); batch++) {
     const devices = await db.query<Device>('devices', { filters: [lt('fingerprintUntil', now)], limit: 100 });
     if (!devices.length) break;
     await db.transaction(async tx => {

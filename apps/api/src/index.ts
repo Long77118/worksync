@@ -6,6 +6,7 @@ import type { Env } from './models';
 import { type Actor, authenticate } from './identity';
 import { AppError, body, conflict, denied, iso } from './http';
 import { Firestore, eq, type Database } from './store';
+import { D1Store } from './d1-store';
 import { approved, proof, punch, punchOptions, register, registrationOptions, session } from './device';
 import { currentActor, audit, datedWork, workState } from './records';
 import { matchNetwork, networkPolicy, sourceIp } from './network';
@@ -46,10 +47,17 @@ const punchInput = z.object({ action }).strict();
 const reasonInput = z.object({ reason }).strict();
 const maxBody = 100_000;
 interface Dependencies {
-  database(env: Env): Database;
+  database(env: Env): Database | Promise<Database>;
   authenticate(env: Env, db: Database, token: string): Promise<Actor>;
 }
-export function createApp(deps: Dependencies = { database: env => new Firestore(env), authenticate }) {
+async function database(env: Env): Promise<Database> {
+  if (env.WORKSYNC_DATA_MODE !== 'd1') return new Firestore(env);
+  if (!env.WORKSYNC_D1) throw new AppError(503, 'CONFIG', 'Hệ thống chưa được cấu hình.');
+  const store = new D1Store(env.WORKSYNC_D1);
+  await store.ready();
+  return store;
+}
+export function createApp(deps: Dependencies = { database, authenticate }) {
   const app = new Hono<Api>();
   app.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
@@ -75,8 +83,11 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
     if (c.env.APP_ENV !== 'development' && !ip) throw denied('Không xác minh được kết nối Cloudflare.');
     const token = /^Bearer ([A-Za-z0-9_.-]{30,10000})$/.exec(c.req.header('Authorization') ?? '')?.[1];
     if (!token) throw new AppError(401, 'SIGN_IN', 'Bạn cần đăng nhập.');
+    if (c.env.WORKSYNC_DATA_MODE === 'maintenance') {
+      throw new AppError(503, 'MAINTENANCE', 'WorkSync đang chuyển dữ liệu. Vui lòng thử lại sau.');
+    }
     if (!(await c.env.API_LIMIT.limit({ key: ip ?? 'local' })).success) throw new AppError(429, 'LIMIT', 'Quá nhiều yêu cầu. Vui lòng thử lại sau.');
-    const db = deps.database(c.env);
+    const db = await deps.database(c.env);
     const actor = await deps.authenticate(c.env, db, token);
     if (!(await c.env.USER_LIMIT.limit({ key: actor.user.id })).success) throw new AppError(429, 'LIMIT', 'Quá nhiều yêu cầu. Vui lòng thử lại sau.');
     c.set('db', db);
@@ -87,7 +98,7 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
     }
     await next();
   });
-  app.get('/health', c => {
+  app.get('/health', async c => {
     const env = c.env;
     if (env?.APP_ENV === 'development') return c.json({ status: 'ok' });
     const web = URL.parse(env?.WEB_ORIGIN ?? '');
@@ -99,7 +110,13 @@ export function createApp(deps: Dependencies = { database: env => new Firestore(
       || (env.DEVICE_HMAC_KEY?.length ?? 0) < 32 || !env.API_LIMIT || !env.USER_LIMIT || !env.SENSITIVE_LIMIT) {
       return c.json({ status: 'configuration_required' }, 503);
     }
-    return c.json({ status: 'ok' });
+    const mode = env.WORKSYNC_DATA_MODE ?? 'firestore';
+    if (mode === 'd1') {
+      if (!env.WORKSYNC_D1) return c.json({ status: 'configuration_required' }, 503);
+      try { await new D1Store(env.WORKSYNC_D1).ready(); }
+      catch { return c.json({ status: 'database_unavailable' }, 503); }
+    }
+    return c.json(env.APP_ENV === 'staging' ? { status: 'ok', database: mode } : { status: 'ok' });
   });
   app.get('/v1/session', async c => {
     const { db, actor, ip } = c.var;
@@ -242,10 +259,16 @@ const api = createApp();
 export default {
   fetch: api.fetch,
   scheduled: async (event: { cron: string }, env: Env) => {
-    const db = new Firestore(env);
+    if (env.WORKSYNC_DATA_MODE === 'maintenance') return;
+    const db = await database(env);
+    const usesD1 = env.WORKSYNC_DATA_MODE === 'd1';
     if (event.cron === '* * * * *') await runNotifications(db, env);
-    else if (event.cron === rotationCron) await runRotations(db);
-    else await Promise.all([cleanup(db), cleanupNotifications(db)]);
+    else if (event.cron === rotationCron) await runRotations(db, undefined, usesD1);
+    else {
+      // Keep room for the revision reads and commits under Workers Free's D1 query limit.
+      const batches = usesD1 ? 2 : undefined;
+      await Promise.all([cleanup(db, batches), cleanupNotifications(db, undefined, batches)]);
+    }
   },
 };
 

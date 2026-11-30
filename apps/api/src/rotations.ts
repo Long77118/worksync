@@ -116,13 +116,13 @@ export function saveRotation(db: Database, actor: Actor, uid: string, config: Ro
   });
 }
 
-export async function runRotations(db: Database, now = iso()) {
+export async function runRotations(db: Database, now = iso(), sequential = false) {
   const today = workDate(now);
   const due = await db.query<ShiftRotation>(collection, {
     filters: [{ field: 'nextRunOn', op: 'LESS_THAN_OR_EQUAL', value: today }],
     order: { field: 'nextRunOn' }, limit: 4,
   });
-  const results = await Promise.allSettled(due.map(({ userId }) => db.transaction(async tx => {
+  const extend = ({ userId }: ShiftRotation) => db.transaction(async tx => {
     const current = await getRotation(tx, userId);
     if (!current?.nextRunOn || current.nextRunOn > today) return;
     const user = await tx.get<User>('users/' + userId);
@@ -134,6 +134,16 @@ export async function runRotations(db: Database, now = iso()) {
     }
     // Disabled employees are checked again after their account is re-enabled.
     tx.set(rotationPath(userId), { ...current, nextRunOn: user?.deletedAt || !user ? undefined : nextRun(current.config, today) });
-  })));
+  });
+  if (sequential) {
+    let failed = false;
+    for (const rotation of due) {
+      try { await extend(rotation); }
+      catch { failed = true; }
+    }
+    if (failed) throw new Error('One or more shift rotations could not be extended.');
+    return;
+  }
+  const results = await Promise.allSettled(due.map(extend));
   if (results.some(result => result.status === 'rejected')) throw new Error('One or more shift rotations could not be extended.');
 }

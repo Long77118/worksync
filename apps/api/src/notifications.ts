@@ -261,13 +261,13 @@ export async function completedNotification(db: Database, uid: string, assignmen
   });
 }
 
-export async function cleanupNotifications(db: Database, now = iso()) {
+export async function cleanupNotifications(db: Database, now = iso(), maxBatches = 4) {
   const cutoff = (days: number) => timestamp(Date.parse(now) - days * 24 * 60 * MINUTE);
   for (const [collection, field, before] of [
     ['notificationJobs', 'dueAt', cutoff(14)], ['notificationJobs', 'at', cutoff(14)],
     ['notificationHistory', 'updatedAt', cutoff(14)], ['notificationLogs', 'at', cutoff(90)],
   ]) {
-    for (let batch = 0; batch < 4; batch++) {
+    for (let batch = 0; batch < maxBatches; batch++) {
       const rows = await db.query<{ id: string }>(collection, {
         filters: [lt(field, before)], order: { field }, limit: 100,
       });

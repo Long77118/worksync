@@ -58,3 +58,35 @@ Chạy workflow **Deploy staging** trên nhánh `staging` lần đầu. Các l�
 - [Cloudflare Pages Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/)
 - [Cloudflare Workers trên workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
 - [Firebase Security Rules](https://firebase.google.com/docs/rules/manage-deploy)
+
+## Chuyển staging sang Cloudflare D1
+
+Firebase Auth vẫn xác thực bằng dự án Firebase staging hiện tại. Giữ domain Pages, Worker, `DEVICE_HMAC_KEY` và VAPID để trình duyệt giữ định danh thiết bị và đăng ký push. Production tiếp tục dùng Firestore theo cấu hình riêng.
+
+### Chuẩn bị
+
+- Tạo D1 `worksync-staging-d1` trong Cloudflare account đang chạy Worker. Chạy schema `apps/api/migrations/0001_documents.sql` trên database trống. Dùng bản mẫu và D1 riêng để kiểm thử trước khi chuyển.
+- Tài khoản xuất Firestore cần quyền đọc các tài liệu và liệt kê collection. Dùng Google Application Default Credentials hoặc một access token ngắn hạn qua `WORKSYNC_GOOGLE_ACCESS_TOKEN`. Tài khoản nhập dùng quyền D1 Write qua Wrangler.
+- Backup JSON và bản nhập SQL chứa dữ liệu nhân viên và cấu hình thiết bị. Lưu trong thư mục riêng có kiểm soát truy cập, ngoài cây Git. Duy trì bản sao Firestore và lưu backup theo chính sách nội bộ.
+
+```sh
+npx wrangler d1 create worksync-staging-d1 --location apac
+npx wrangler d1 execute D1_ID --remote --file=apps/api/migrations/0001_documents.sql
+```
+
+### Chuyển nguồn dữ liệu
+
+1. Đưa mã hỗ trợ D1 lên staging trong chế độ mặc định `firestore`. Đặt GitHub Actions variable `WORKSYNC_STAGING_D1_ID` bằng ID database đã tạo. Khi đã sẵn sàng, đặt `WORKSYNC_STAGING_DATA_MODE=maintenance` rồi chạy workflow **Deploy staging**. Chế độ này tạm ngừng endpoint có đăng nhập và Cron của Worker. Xác nhận `/health` trả `database: "maintenance"` và chờ các giao dịch Firestore đang chạy hoàn tất trước khi chụp bản sao. Với staging mới, chờ khoảng 5 phút để các giao dịch cũ hết hạn.
+2. Xuất Firestore mặc định tại một mốc đọc cố định và nhập vào D1 mới. Lệnh xác minh so sánh số lượng, ID và nội dung của mọi bản ghi cấp gốc bằng SHA-256. `--activate` đánh dấu D1 sẵn sàng sau khi nội dung khớp. Công cụ giữ nguyên các ID chấm công, ca, tài khoản, thiết bị, passkey, challenge và subscription.
+
+   ```sh
+   node scripts/migrate-d1.mjs export FIREBASE_PROJECT /private/worksync-backup.json
+   node scripts/migrate-d1.mjs prepare /private/worksync-backup.json /private/worksync-import.sql
+   npx wrangler d1 execute D1_ID --remote --file=/private/worksync-import.sql
+   node scripts/migrate-d1.mjs verify /private/worksync-backup.json D1_ID --activate
+   ```
+
+3. Đặt `WORKSYNC_STAGING_DATA_MODE=d1` và chạy **Deploy staging**. Đợi `/health` báo `database: "d1"`. Thử với quản trị viên và nhân viên đã duyệt thiết bị. Kiểm tra lịch thủ công và A/B, lịch sử và báo cáo tháng, mạng Wi-Fi, chấm vào/ra, điều chỉnh công và một thông báo thử trên thiết bị đã đăng ký.
+4. Nếu cần quay lại trước khi D1 có thay đổi nghiệp vụ, đặt `WORKSYNC_STAGING_DATA_MODE=firestore` và triển khai lại. Sau khi D1 đã nhận ghi, chuyển sang `maintenance` và đối chiếu phần phát sinh ở D1 trước khi quay lại Firestore để tránh mất giờ công mới.
+
+Ở D1, mỗi giao dịch kiểm tra phiên bản dữ liệu và ghi toàn bộ thay đổi trong cùng một batch SQL. Giao dịch đọc phiên bản cũ sẽ tự thử lại. Chỉ mục cho trường ngày, ca, trạng thái và thông báo nằm trong schema SQL. [Batch của D1](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch) · [Giới hạn của D1](https://developers.cloudflare.com/d1/platform/limits/)
