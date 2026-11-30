@@ -162,6 +162,15 @@ export function firebaseClient(): Client {
         }
       };
     },
+    prepareDeviceReverification: async () => {
+      const { startAuthentication } = await import('@simplewebauthn/browser');
+      const { challengeId, options } = await call<{ challengeId: string; options: PublicKeyCredentialRequestOptionsJSON }>(
+        '/device/reverify/options', 'POST');
+      return async () => {
+        const response = await startAuthentication({ optionsJSON: options });
+        await call('/device/reverify/finish', 'POST', { challengeId, response });
+      };
+    },
     preparePunch: async action => {
       const { startAuthentication } = await import('@simplewebauthn/browser');
       const { challengeId, options } = await call<{ challengeId: string; options: PublicKeyCredentialRequestOptionsJSON }>('/employee/punch/options', 'POST', { action });

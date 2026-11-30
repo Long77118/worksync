@@ -35,7 +35,7 @@ export const enrollFinish = z.object({
     }),
   }),
 }).strict();
-export const punchFinish = z.object({
+export const assertionFinish = z.object({
   challengeId: id, response: z.object({
     ...baseCredential,
     response: z.object({ clientDataJSON: encoded, authenticatorData: encoded, signature: encoded, userHandle: encoded.optional() }),

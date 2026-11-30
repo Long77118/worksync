@@ -339,50 +339,74 @@ function HistoryPage({ client, session, open, refresh }: Props) {
 function MyDevice({ session, client, open, refresh, refreshing, online, notify }: Props) {
   const [recovering, setRecovering] = useState(false);
   const device = session.device;
-  const pending = device?.state === 'pending';
+  const needsReverification = session.deviceIssue === 'fingerprint_changed' && Boolean(client.prepareDeviceReverification);
+  const pending = !session.deviceAccess && !needsReverification && session.hasPendingDevice;
+  const unapprovedBrowser = session.hasApprovedDevice && !session.deviceAccess && !needsReverification && !pending;
   const savedEnrollment = client.hasPendingEnrollment?.() ?? false;
+  const enrollLabel = session.hasApprovedDevice ? 'Yêu cầu đổi thiết bị' : 'Đăng ký thiết bị';
+  const status = session.deviceAccess ? 'Đã duyệt' : needsReverification ? 'Cần xác minh lại'
+    : pending ? 'Chờ quản trị viên duyệt' : unapprovedBrowser ? 'Trình duyệt chưa được duyệt' : 'Chưa đăng ký';
   const recover = async () => {
     setRecovering(true);
     try {
       const restored = await client.resumeEnrollment?.();
       if (restored) notify(restored.state === 'active' ? 'Đã khôi phục liên kết thiết bị.' : 'Đã khôi phục yêu cầu đăng ký. Hãy chờ quản trị viên duyệt.');
-      else notify('Lượt đăng ký đã hết hạn. Bạn có thể đăng ký lại.', true);
+      else notify('Lượt đăng ký đã hết hạn. Hãy kiểm tra lại trạng thái thiết bị.', true);
       refresh();
     } catch (error) { notify(errorText(error), true); }
     finally { setRecovering(false); }
   };
   const enroll = () => open({
-    title: session.deviceAccess ? 'Yêu cầu đổi thiết bị' : 'Đăng ký thiết bị',
-    note: 'Đặt tên dễ nhận biết và hoàn tất passkey trên thiết bị này. Quản trị viên sẽ xem xét yêu cầu.',
+    title: enrollLabel,
+    note: session.hasApprovedDevice && !needsReverification
+      ? 'Thiết bị đang được duyệt vẫn có thể chấm công cho đến khi quản trị viên duyệt yêu cầu đổi thiết bị.'
+      : 'Đặt tên dễ nhận biết và hoàn tất passkey trên thiết bị này. Quản trị viên sẽ xem xét yêu cầu.',
     fields: [{ name: 'label', label: 'Tên thiết bị', placeholder: 'Ví dụ iPhone của Linh', maxLength: 60 },
       { name: 'reason', label: 'Lý do đăng ký', type: 'textarea', minLength: 5 }],
     submit: 'Tiếp tục', verifyLabel: client.demo ? 'Gửi yêu cầu mẫu' : 'Xác minh passkey',
     verifyNote: client.demo ? 'Yêu cầu mẫu sẽ xuất hiện trong bản demo quản trị.' : 'Chạm nút xác minh rồi làm theo hướng dẫn của hệ điều hành.',
     prepare: form => client.prepareEnrollment(asText(form, 'label'), asText(form, 'reason')),
   });
+  const reverify = () => {
+    if (!client.prepareDeviceReverification) return;
+    open({
+      title: 'Xác minh lại thiết bị', fields: [], submit: 'Tiếp tục',
+      note: 'Dùng passkey đã đăng ký để xác minh lại tín hiệu của trình duyệt này.',
+      verifyLabel: 'Xác minh passkey',
+      verifyNote: 'Chạm nút xác minh rồi làm theo hướng dẫn của hệ điều hành.',
+      success: 'Đã xác minh lại thiết bị.',
+      prepare: client.prepareDeviceReverification,
+    });
+  };
   return <>
     <PageTitle title="Thiết bị của tôi" />
     <IosInstallHint />
     <section className="card device-overview">
       <div className="device-heading"><span className="device-symbol"><Smartphone size={25} /></span><div>
-        <Badge tone={session.deviceAccess ? 'green' : pending ? 'amber' : 'gray'}>{session.deviceAccess ? 'Đã duyệt' : pending ? 'Chờ quản trị viên duyệt' : 'Chưa được duyệt'}</Badge>
+        <Badge tone={session.deviceAccess ? 'green' : pending || needsReverification ? 'amber' : 'gray'}>{status}</Badge>
         <h2>{device?.label ?? 'Trình duyệt hiện tại'}</h2>
       </div></div>
-      <p>{session.deviceAccess ? 'Bạn có thể chấm công trên trình duyệt này.' : pending
-        ? 'Yêu cầu đã gửi. Sau khi quản trị viên duyệt, hãy kiểm tra lại để mở chấm công.'
-        : 'Đăng ký trình duyệt này và xác minh passkey. Quản trị viên sẽ duyệt trước khi bạn chấm công.'}</p>
       {savedEnrollment ? <Notice>Có lượt xác minh đã lưu trên trình duyệt này. Hãy khôi phục để lấy lại kết quả và tiếp tục dùng yêu cầu hiện có.</Notice>
-        : session.deviceIssue === 'fingerprint_changed' ? <Notice>Tín hiệu của trình duyệt đã thay đổi. Hãy thử mở WorkSync bằng đúng trình duyệt hoặc biểu tượng trên Màn hình chính đã dùng để đăng ký. Nếu vẫn gặp lỗi, gửi yêu cầu duyệt lại.</Notice>
-        : session.deviceIssue === 'binding_missing' ? <Notice>Tài khoản đã có thiết bị hoặc yêu cầu đăng ký, nhưng trình duyệt này thiếu mã liên kết. Hãy mở WorkSync tại nơi đã đăng ký, hoặc gửi yêu cầu mới nếu dữ liệu trình duyệt đã bị xóa.</Notice>
-        : session.deviceIssue === 'binding_invalid' ? <Notice>Mã liên kết đã lưu không còn hiệu lực. Hãy dùng trình duyệt đang được duyệt hoặc gửi yêu cầu đăng ký mới.</Notice> : null}
-      <div className="notification-actions">
+        : session.deviceAccess ? <p>Bạn có thể chấm công trên trình duyệt này. Nếu cần đổi thiết bị, hãy mở WorkSync trên trình duyệt bạn muốn dùng.</p>
+        : needsReverification ? <Notice>Tín hiệu của trình duyệt đã thay đổi. Hãy dùng passkey đã đăng ký để xác minh lại. Nếu không dùng được passkey, bạn có thể yêu cầu đổi thiết bị.</Notice>
+        : pending ? <Notice>{device?.state === 'pending'
+          ? 'Yêu cầu đã gửi. Sau khi quản trị viên duyệt, hãy kiểm tra lại trạng thái để chấm công.'
+          : 'Tài khoản đã có yêu cầu chờ duyệt. Hãy mở lại WorkSync trên trình duyệt đã gửi yêu cầu hoặc liên hệ quản trị viên nếu cần hủy.'}</Notice>
+        : unapprovedBrowser ? <Notice>Trình duyệt này chưa được duyệt để chấm công. Hãy mở WorkSync bằng trình duyệt hoặc biểu tượng trên Màn hình chính đã dùng để đăng ký.</Notice>
+        : <p>Đăng ký trình duyệt này và xác minh passkey. Quản trị viên sẽ duyệt trước khi bạn chấm công.</p>}
+      {(savedEnrollment || !session.deviceAccess) && <div className="notification-actions">
         {savedEnrollment ? <button className="button primary" disabled={!online || recovering} onClick={() => void recover()}>
-          {recovering ? 'Đang khôi phục…' : 'Khôi phục đăng ký'}</button> : <>
-          {pending && <button className="button primary" disabled={!online || refreshing} onClick={refresh}>Kiểm tra lại trạng thái</button>}
-          <button className={'button' + (pending || session.deviceAccess ? '' : ' primary')} disabled={!online} onClick={enroll}>
-            {session.deviceAccess ? 'Yêu cầu đổi thiết bị' : pending ? 'Gửi lại yêu cầu' : 'Đăng ký thiết bị'} <ArrowRight size={16} /></button>
-        </>}
-      </div>
+          {recovering ? 'Đang khôi phục…' : 'Khôi phục đăng ký'}</button>
+          : pending ? <button className="button primary" disabled={!online || refreshing} onClick={refresh}>Kiểm tra lại trạng thái</button>
+          : <>
+            {needsReverification && <>
+              <button className="button primary" disabled={!online || refreshing} onClick={reverify}>Xác minh lại bằng passkey</button>
+              <button className="button" disabled={!online || refreshing} onClick={refresh}>Kiểm tra lại trạng thái</button>
+            </>}
+            <button className={session.hasApprovedDevice ? 'button' : 'button primary'} disabled={!online || refreshing} onClick={enroll}>
+              {enrollLabel} <ArrowRight size={16} /></button>
+          </>}
+      </div>}
       <details className="notification-guides"><summary>Thông tin passkey và quyền riêng tư</summary>
         {device?.createdAt && <p>Đăng ký ngày {dd(device.createdAt)}</p>}
         {device?.credentialType === 'multiDevice' && <p>Passkey có thể đồng bộ giữa các thiết bị. Bạn chấm công bằng trình duyệt đã được duyệt.</p>}

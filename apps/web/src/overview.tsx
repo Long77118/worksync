@@ -17,6 +17,7 @@ export const auditLabel: Record<string, string> = {
   'attendance.missing_out': 'quên ra ca',
   'attendance.requested': 'đã gửi yêu cầu điều chỉnh', 'device.requested': 'đã gửi yêu cầu thiết bị',
   'device.collision_review': 'có tín hiệu trình duyệt trùng', 'device.approved': 'đã duyệt thiết bị',
+  'device.fingerprint_refreshed': 'đã xác minh lại thiết bị',
   'device.revoked': 'đã thu hồi thiết bị', 'device.rejected': 'đã từ chối thiết bị', 'device.replaced': 'đã thay thế thiết bị',
   'device.request_superseded': 'đã gửi lại yêu cầu thiết bị', 'device.registration_started': 'đã bắt đầu đăng ký thiết bị',
   'network.updated': 'đã cập nhật mạng làm việc', 'network.deleted': 'đã xóa mạng làm việc', 'employee.created': 'đã tạo tài khoản',

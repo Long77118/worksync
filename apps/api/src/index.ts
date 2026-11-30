@@ -7,7 +7,7 @@ import { type Actor, authenticate } from './identity';
 import { AppError, body, conflict, denied, iso } from './http';
 import { Firestore, eq, type Database } from './store';
 import { D1Store } from './d1-store';
-import { approved, proof, punch, punchOptions, register, registrationOptions, session } from './device';
+import { approved, fingerprintOptions, proof, punch, punchOptions, refreshFingerprint, register, registrationOptions, session } from './device';
 import { currentActor, audit, datedWork, workState } from './records';
 import { matchNetwork, networkPolicy, sourceIp } from './network';
 import {
@@ -25,8 +25,8 @@ import { requireWorkingDay } from './approved-leave';
 import type { Assignment, Attendance, AttendanceRequest } from '../../../packages/types';
 import { adjustmentBaseVersion, requestedTimesFit } from '../../../packages/shared/attendance';
 import {
-  action, adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, dateRange, decisionForm, employeeForm, employeePasswordReset, employeeUpdate, enrollFinish,
-  enrollOptions, id, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, punchFinish, reason, rescheduleForm, rotationConfig, rotationSaveForm, settingsForm, shiftForm,
+  action, adjustmentForm, adminAdjustmentForm, assertionFinish, assignmentForm, attendanceDeleteForm, dateRange, decisionForm, employeeForm, employeePasswordReset, employeeUpdate, enrollFinish,
+  enrollOptions, id, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, reason, rescheduleForm, rotationConfig, rotationSaveForm, settingsForm, shiftForm,
 } from '../../../packages/validation';
 import { z } from 'zod';
 
@@ -51,6 +51,7 @@ const timedRoutes = new Set([
   'GET /health', 'GET /v1/session', 'GET /v1/employee/home', 'GET /v1/admin/snapshot', 'GET /v1/admin/timesheet/month',
   'POST /v1/employee/punch/options', 'POST /v1/employee/punch/finish',
   'POST /v1/device/register/options', 'POST /v1/device/register/finish',
+  'POST /v1/device/reverify/options', 'POST /v1/device/reverify/finish',
 ]);
 interface Dependencies {
   database(env: Env, onRetry?: () => void): Database | Promise<Database>;
@@ -157,6 +158,8 @@ export function createApp(deps: Dependencies = { database, authenticate }) {
   });
   app.post('/v1/device/register/options', async c => c.json(await registrationOptions(c.env, c.var.db, c.var.actor, await body(c, enrollOptions))));
   app.post('/v1/device/register/finish', async c => c.json(await register(c.env, c.var.db, c.var.actor, await body(c, enrollFinish)), 201));
+  app.post('/v1/device/reverify/options', async c => c.json(await fingerprintOptions(c.env, c.var.db, c.var.actor, await binding(c))));
+  app.post('/v1/device/reverify/finish', async c => c.json(await refreshFingerprint(c.env, c.var.db, c.var.actor, await binding(c), await body(c, assertionFinish))));
 
   app.use('/v1/employee/*', async (c, next) => {
     if (c.var.actor.user.role !== 'employee') throw denied('Thao tác này dành cho nhân viên.');
@@ -184,7 +187,7 @@ export function createApp(deps: Dependencies = { database, authenticate }) {
     const input = await body(c, punchInput);
     return c.json(await punchOptions(c.env, c.var.db, c.var.actor, await binding(c), c.var.ip, input.action));
   });
-  app.post('/v1/employee/punch/finish', async c => c.json(await punch(c.env, c.var.db, c.var.actor, await binding(c), c.var.ip, await body(c, punchFinish))));
+  app.post('/v1/employee/punch/finish', async c => c.json(await punch(c.env, c.var.db, c.var.actor, await binding(c), c.var.ip, await body(c, assertionFinish))));
   app.post('/v1/employee/adjustments', async c => {
     const { assignmentId, ...input } = await body(c, adjustmentForm);
     const { db, actor } = c.var;

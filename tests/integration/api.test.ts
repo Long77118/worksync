@@ -184,14 +184,18 @@ describe('Xác thực và phân quyền API', () => {
       expect((await api('/employee/history?from=' + day + '&to=' + day)).status).toBe(403);
     }
   });
-  it('tín hiệu thay đổi cần đăng ký lại, tín hiệu đúng không thay thế mã trình duyệt', async () => {
+  it('phân biệt lần đầu, trình duyệt chưa được duyệt và tín hiệu trình duyệt thay đổi', async () => {
     const session = await api('/session', { fingerprint: 'changed-browser-123' });
-    expect(await session.json()).toMatchObject({ deviceAccess: false, deviceIssue: 'fingerprint_changed' });
+    expect(await session.json()).toMatchObject({ hasApprovedDevice: true, hasPendingDevice: false,
+      deviceAccess: false, deviceIssue: 'fingerprint_changed' });
     const missing = await api('/session', { proof: null });
-    expect(await missing.json()).toMatchObject({ device: null, deviceAccess: false, deviceIssue: 'binding_missing' });
+    expect(await missing.json()).toMatchObject({ hasApprovedDevice: true, device: null, deviceAccess: false, deviceIssue: 'binding_missing' });
     const invalid = await api('/session', { proof: '3'.repeat(64) });
     expect(await invalid.json()).toMatchObject({ device: null, deviceAccess: false, deviceIssue: 'binding_invalid' });
     expect((await api('/employee/punch/options', { data: { action: 'in' }, proof: '3'.repeat(64) })).status).toBe(403);
+    db.data.set('users/emp', { ...employee, activeDeviceId: undefined });
+    expect(await (await api('/session', { proof: null })).json()).toMatchObject({ hasApprovedDevice: false, hasPendingDevice: false,
+      deviceAccess: false, deviceIssue: 'device_required' });
   });
   it('nhân viên không chỉnh sửa bảng công với API quản trị', async () => {
     const request = await api('/admin/attendance/emp', { method: 'PUT', data: { assignmentId: assignment.id, checkIn: now, checkOut: null, reason: 'Có lỗi giờ vào.' } });
@@ -1101,6 +1105,66 @@ describe('Chấm công nhiều ca', () => {
   });
 });
 describe('Chấm công và đổi thiết bị', () => {
+  const nextFingerprint = 'changed-browser-123';
+  const reverifyOptions = (opts: RequestOptions = {}) => api('/device/reverify/options', {
+    method: 'POST', fingerprint: nextFingerprint, ...opts,
+  });
+  async function reverifyChallenge() {
+    const response = await reverifyOptions();
+    expect(response.status).toBe(200);
+    const result = await response.json() as { challengeId: string; options: { allowCredentials: { id: string }[]; userVerification: string } };
+    expect(result.options).toMatchObject({ allowCredentials: [{ id: 'b2xk' }], userVerification: 'required' });
+    return result.challengeId;
+  }
+  const finishReverify = (challengeId: string, opts: RequestOptions = {}) => api('/device/reverify/finish', {
+    data: { challengeId, response: assertion }, fingerprint: nextFingerprint, ...opts,
+  });
+  it('xác minh lại đúng thiết bị và chỉ cập nhật liên kết một lần', async () => {
+    const old = await db.get<Device>('devices/dev');
+    env.DEV_SOURCE_IP = '203.0.114.15';
+    expect((await api('/employee/home', { fingerprint: nextFingerprint })).status).toBe(403);
+    const challengeId = await reverifyChallenge();
+    const [a, b] = await Promise.all([finishReverify(challengeId), finishReverify(challengeId)]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect(await db.get('devices/dev')).toMatchObject({
+      id: 'dev', state: 'active', secretHash: old?.secretHash, credentialKey: old?.credentialKey,
+      fingerprintHash: await hmac(env, 'fingerprint', nextFingerprint),
+    });
+    expect(await db.get('webauthnCredentials/' + old?.credentialKey)).toMatchObject({ counter: 1 });
+    expect(await (await api('/session', { fingerprint: nextFingerprint })).json()).toMatchObject({ deviceAccess: true, networkAllowed: false });
+    expect((await api('/employee/punch/options', { fingerprint: nextFingerprint, data: { action: 'in' } })).status).toBe(403);
+    expect(await db.query('attendance')).toHaveLength(0);
+    expect(await db.query('deviceRequests')).toHaveLength(0);
+    expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'device.fingerprint_refreshed' }] })).toHaveLength(1);
+  });
+  it('yêu cầu đúng tài khoản, mã liên kết, tín hiệu và passkey ban đầu', async () => {
+    expect((await reverifyOptions({ proof: null })).status).toBe(403);
+    expect((await reverifyOptions({ proof: '3'.repeat(64) })).status).toBe(403);
+    expect((await reverifyOptions({ fingerprint })).status).toBe(409);
+    const challengeId = await reverifyChallenge();
+    expect((await finishReverify(challengeId, { proof: null })).status).toBe(403);
+    expect((await finishReverify(challengeId, { as: 'adm' })).status).toBe(403);
+    expect((await finishReverify(challengeId, { fingerprint: 'different-browser-321' })).status).toBe(403);
+    expect((await finishReverify(challengeId, { data: { challengeId, response: { ...assertion, id: 'YWJj' } } })).status).toBe(403);
+    expect(await db.get('authChallenges/' + challengeId)).not.toHaveProperty('usedAt');
+    expect((await finishReverify(challengeId)).status).toBe(200);
+  });
+  it('chặn dùng challenge giữa hai luồng và khi thiết bị đã bị thu hồi', async () => {
+    const punchChallenge = await makeChallenge();
+    const challengeId = await reverifyChallenge();
+    expect((await finishReverify(punchChallenge)).status).toBe(409);
+    expect((await finish(challengeId)).status).toBe(403);
+    expect(await db.query('attendance')).toHaveLength(0);
+    expect((await api('/admin/devices/dev/revoke', { as: 'adm', data: { reason: 'Thiết bị không còn sử dụng.' } })).status).toBe(200);
+    expect((await finishReverify(challengeId)).status).toBe(403);
+    expect(await db.get('authChallenges/' + challengeId)).not.toHaveProperty('usedAt');
+  });
+  it('chặn phiên xác minh đã hết hạn', async () => {
+    const challengeId = await reverifyChallenge();
+    vi.setSystemTime(new Date(Date.parse(now) + 120_001));
+    expect((await finishReverify(challengeId)).status).toBe(409);
+    expect(await (await api('/session', { fingerprint: nextFingerprint })).json()).toMatchObject({ deviceAccess: false });
+  });
   const recoveryProof = '8'.repeat(64);
   async function enrollment() {
     const options = await api('/device/register/options', { proof: null, data: {
@@ -1122,14 +1186,19 @@ describe('Chấm công và đổi thiết bị', () => {
     expect(await concurrent.json()).toEqual(result);
     expect(result.proof).not.toBe(recoveryProof);
     const binding = { deviceId: result.device.id, proof: result.proof };
-    expect(await (await api('/session', binding)).json()).toMatchObject({ device: { id: result.device.id, state: 'pending' }, deviceAccess: false });
+    expect(await (await api('/session', binding)).json()).toMatchObject({ hasApprovedDevice: true, hasPendingDevice: true,
+      device: { id: result.device.id, state: 'pending' }, deviceAccess: false });
+    expect(await (await api('/session', { proof: null })).json()).toMatchObject({ hasApprovedDevice: true, hasPendingDevice: true, device: null });
+    expect(await (await api('/session')).json()).toMatchObject({ device: { id: 'dev' }, deviceAccess: true });
+    expect((await reverifyOptions(binding)).status).toBe(403);
     vi.setSystemTime(new Date(Date.parse(now) + 180_000));
     expect(await (await send()).json()).toEqual(result);
     expect((await api('/admin/device-requests/' + result.device.id, {
       as: 'adm', data: { approve: true, reason: 'Đã kiểm tra với nhân viên.' },
     })).status).toBe(200);
     expect(await (await send()).json()).toEqual({ ...result, device: { ...result.device, state: 'active' } });
-    expect(await (await api('/session', binding)).json()).toMatchObject({ deviceAccess: true });
+    expect(await (await api('/session', binding)).json()).toMatchObject({ hasPendingDevice: false, deviceAccess: true });
+    expect(await (await api('/session')).json()).toMatchObject({ hasApprovedDevice: true, deviceIssue: 'binding_invalid', deviceAccess: false });
     expect(await (await api('/session', { ...binding, fingerprint: 'changed-browser-123' })).json()).toMatchObject({
       deviceAccess: false, deviceIssue: 'fingerprint_changed',
     });

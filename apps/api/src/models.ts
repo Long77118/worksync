@@ -18,11 +18,11 @@ export interface Credential {
   id: string; userId: string; deviceId: string; credentialId: string; publicKey: string; counter: number;
 }
 export interface Challenge {
-  id: string; userId: string; kind: 'register' | 'in' | 'out'; value: string;
+  id: string; userId: string; kind: 'register' | 'refresh_fingerprint' | 'in' | 'out'; value: string;
   expiresAt: string; usedAt?: string; deviceId?: string; assignmentId?: string;
   label?: string; reason?: string; fingerprintHash?: string; result?: Attendance;
   assertionHash?: string;
-  recoveryProofHash?: string;
+  recoveryProofHash?: string; previousFingerprintHash?: string;
 }
 export interface NetworkPolicy { networks: Network[] }
 

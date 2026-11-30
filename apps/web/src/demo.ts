@@ -224,6 +224,8 @@ export function demoClient(): Client {
       const session: Session = { user: user(), now: now(), device: role === 'employee'
         ? access() ?? data.devices.find(d => d.userId === user().id) ?? null : null,
         deviceAccess, networkAllowed: Boolean(currentNetwork),
+        hasApprovedDevice: Boolean(access()),
+        hasPendingDevice: role === 'employee' && data.devices.some(d => d.userId === user().id && d.state === 'pending'),
         networkName: currentNetwork?.name ?? null, workplaceName: data.settings.workplaceName,
         sourceIp: deviceAccess ? data.sourceIp : null };
       return (role === 'admin' && path.searchParams.get('view') === 'networks' ? { ...session, networkPage: networkPage() } : session) as T;

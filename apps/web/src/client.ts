@@ -13,6 +13,7 @@ export interface Client {
   prepareEnrollment(label: string, reason: string): Promise<() => Promise<DeviceView>>;
   hasPendingEnrollment?(): boolean;
   resumeEnrollment?(): Promise<DeviceView | null>;
+  prepareDeviceReverification?(): Promise<() => Promise<void>>;
   preparePunch(action: Action): Promise<() => Promise<Attendance>>;
   switchRole?(role: Role): void;
 }
