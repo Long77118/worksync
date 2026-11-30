@@ -18,7 +18,7 @@ export const employeeForm = z.object({
 }).strict();
 export const employeeUpdate = z.object({ name: text(), team: text(), enabled: z.boolean() }).strict();
 export const employeePasswordReset = z.object({ password: employeePassword, operationId: z.uuid() }).strict();
-export const enrollOptions = z.object({ label: text(60), reason, fingerprint }).strict();
+export const enrollOptions = z.object({ label: text(60), reason, fingerprint, recoveryProof: deviceSecret.optional() }).strict();
 const encoded = z.string().regex(/^[A-Za-z0-9_-]+$/).max(24576);
 const baseCredential = {
   id: encoded.max(1400), rawId: encoded.max(1400), type: z.literal('public-key'),
@@ -26,7 +26,7 @@ const baseCredential = {
   authenticatorAttachment: z.enum(['platform', 'cross-platform']).optional(),
 };
 export const enrollFinish = z.object({
-  challengeId: id, response: z.object({
+  challengeId: id, recoveryProof: deviceSecret.optional(), response: z.object({
     ...baseCredential,
     authenticatorAttachment: z.literal('platform').optional(),
     response: z.object({

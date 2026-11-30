@@ -11,6 +11,8 @@ export interface Client {
   password(current: string, next: string): Promise<void>;
   call: Call;
   prepareEnrollment(label: string, reason: string): Promise<() => Promise<DeviceView>>;
+  hasPendingEnrollment?(): boolean;
+  resumeEnrollment?(): Promise<DeviceView | null>;
   preparePunch(action: Action): Promise<() => Promise<Attendance>>;
   switchRole?(role: Role): void;
 }

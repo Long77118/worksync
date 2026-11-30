@@ -102,6 +102,7 @@ function App() {
   const [sessionVersion, setSessionVersion] = useState(0);
   const [networkVersion, setNetworkVersion] = useState(0);
   const [error, setError] = useState('');
+  const [reauth, setReauth] = useState(false);
   const [modal, setModal] = useState<ModalContent>();
   const [toast, setToast] = useState<{ message: string; error: boolean }>();
   const [drawer, setDrawer] = useState(false);
@@ -123,6 +124,7 @@ function App() {
     if (e instanceof UIError && (e.code === 'FORBIDDEN' || e.code === 'SIGN_IN')) {
       setData(undefined); setNetworkData(undefined); setHome(null); setSession(undefined); setModal(undefined);
     }
+    setReauth(e instanceof UIError && e.code === 'SIGN_IN');
     setError(errorText(e));
   }, [reloadSession]);
   const closeToast = useCallback(() => setToast(undefined), []);
@@ -152,7 +154,7 @@ function App() {
   useEffect(() => client?.watch(value => {
     initialNetworkData.current = false;
     setSigned(value); setSession(undefined); setHome(null); setData(undefined); setNetworkData(undefined); setRange(undefined);
-    setError(''); setAccount(false); setModal(undefined); reloadSession();
+    setError(''); setReauth(false); setAccount(false); setModal(undefined); reloadSession();
   }), [client, reloadSession]);
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -186,7 +188,7 @@ function App() {
         initialNetworkData.current = true;
         setNetworkData(networkPage);
       }
-      setSession(current); setError('');
+      setSession(current); setError(''); setReauth(false);
     }).catch(e => {
       if (alive) handleLoadError(e);
     }).finally(() => {
@@ -232,7 +234,8 @@ function App() {
   if (!signed) return <Login client={client} />;
   if (!session && !error) return <main className="center"><Brand /><Loading /></main>;
   if (!session) return <main className="center"><Brand /><Notice>{error}</Notice><div className="inline-actions">
-    <button className="button" onClick={refresh}>Thử lại</button><button className="button primary" onClick={() => void client.signOut().catch(e => notify(errorText(e), true))}>Đăng xuất</button></div></main>;
+    {!reauth && <button className="button" disabled={loading} onClick={refresh}>Thử lại</button>}
+    <button className="button primary" onClick={() => void client.signOut().catch(e => setError(errorText(e)))}>{reauth ? 'Đăng nhập lại' : 'Đăng xuất'}</button></div></main>;
 
   const admin = session.user.role === 'admin';
   const restricted = !admin && !session.deviceAccess;

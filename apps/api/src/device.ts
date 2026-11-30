@@ -53,6 +53,9 @@ export async function session(db: Reader, user: User, binding: Proof | null, sou
   const issue = browserState(device, user, binding, now);
   const known = device && binding && device.userId === user.id && equalHash(device.secretHash, binding.secretHash) ? device : null;
   const access = user.role === 'admin' || Boolean(known?.state === 'active' && known.id === user.activeDeviceId && !issue);
+  const bindingIssue = user.activeDeviceId || user.pendingDeviceId
+    ? binding ? 'binding_invalid' : 'binding_missing'
+    : 'device_required';
   const network = matchNetwork(source, networks);
   return {
     user: { id: user.id, email: user.email, phone: user.phone, name: user.name, team: user.team, role: user.role, enabled: true, createdAt: user.createdAt },
@@ -60,12 +63,14 @@ export async function session(db: Reader, user: User, binding: Proof | null, sou
     networkAllowed: Boolean(network), networkName: network?.name ?? null,
     sourceIp: access ? source : null,
     workplaceName: work?.workplaceName ?? defaultSettings.workplaceName,
-    deviceIssue: access ? undefined : issue ?? 'device_required',
+    deviceIssue: access ? undefined : issue === 'fingerprint_changed' ? issue : known ? 'device_required' : bindingIssue,
   };
 }
 const expires = () => new Date(Date.now() + 120_000).toISOString();
+const enrollmentRecoveryMs = 24 * 60 * 60_000;
 function usable(challenge: Challenge | null, uid: string, kind?: Challenge['kind']) {
   if (!challenge || challenge.userId !== uid || (kind && challenge.kind !== kind) || challenge.expiresAt <= iso()) {
+    if (kind === 'register') throw new AppError(409, 'ENROLLMENT_EXPIRED', 'Lượt đăng ký đã hết hạn. Hãy đăng ký lại.');
     throw conflict('Phiên xác minh đã hết hạn. Vui lòng bắt đầu lại.');
   }
   return challenge;
@@ -81,6 +86,7 @@ export async function registrationOptions(env: Env, db: Database, actor: Actor, 
   const record: Challenge = {
     id: challengeId, userId: actor.user.id, kind: 'register', value: options.challenge, expiresAt: expires(),
     label: input.label, reason: input.reason, fingerprintHash: await hmac(env, 'fingerprint', input.fingerprint),
+    recoveryProofHash: input.recoveryProof && await hmac(env, 'enrollment', challengeId + ':' + input.recoveryProof),
   };
   await db.transaction(async tx => {
     const user = await currentActor(tx, actor);
@@ -97,7 +103,39 @@ export async function retire(tx: Transaction, device: Device, state: 'revoked' |
 }
 export async function register(env: Env, db: Database, actor: Actor, input: z.infer<typeof enrollFinish>) {
   const challenge = usable(await db.get<Challenge>(challengePath(input.challengeId)), actor.user.id, 'register');
-  if (challenge.usedAt) throw conflict('Phiên xác minh này đã được sử dụng.');
+  const recoveryProofHash = input.recoveryProof && await hmac(env, 'enrollment', challenge.id + ':' + input.recoveryProof);
+  function checkRecovery(live: Challenge) {
+    if (live.recoveryProofHash === undefined && recoveryProofHash === undefined) return;
+    if (!live.recoveryProofHash || !recoveryProofHash || !equalHash(live.recoveryProofHash, recoveryProofHash)) {
+      throw new AppError(409, 'ENROLLMENT_MISMATCH', 'Không xác minh được lượt đăng ký đã lưu trên trình duyệt này.');
+    }
+  }
+  checkRecovery(challenge);
+  const assertionHash = recoveryProofHash && await digest(JSON.stringify(input.response));
+  const deviceProof = input.recoveryProof ? await hmac(env, 'enrollment-binding', challenge.id + ':' + input.recoveryProof) : secret();
+  const secretHash = await hmac(env, 'device', deviceProof);
+  async function previousResult(tx: Transaction, user: User, live: Challenge) {
+    if (!assertionHash || !live.assertionHash || !equalHash(live.assertionHash, assertionHash)) {
+      throw new AppError(409, 'ENROLLMENT_USED', 'Lượt xác minh này đã được sử dụng. Hãy kiểm tra trạng thái thiết bị.');
+    }
+    const device = live.deviceId ? await tx.get<Device>(devicePath(live.deviceId)) : null;
+    if (!device || device.userId !== user.id || !equalHash(device.secretHash, secretHash)
+      || !((device.state === 'active' && user.activeDeviceId === device.id)
+        || (device.state === 'pending' && user.pendingDeviceId === device.id))) {
+      throw new AppError(409, 'ENROLLMENT_INACTIVE', 'Lượt đăng ký này đã được thay thế hoặc từ chối. Hãy kiểm tra với quản trị viên.');
+    }
+    return deviceView(device);
+  }
+  if (challenge.usedAt) {
+    const device = await db.transaction(async tx => {
+      const user = await currentActor(tx, actor);
+      if (user.role !== 'employee') throw denied('Đăng ký thiết bị dành cho nhân viên.');
+      const live = usable(await tx.get<Challenge>(challengePath(challenge.id)), user.id, 'register');
+      checkRecovery(live);
+      return previousResult(tx, user, live);
+    });
+    return { device, proof: deviceProof };
+  }
   let verified;
   try {
     verified = await verifyRegistrationResponse({
@@ -105,21 +143,25 @@ export async function register(env: Env, db: Database, actor: Actor, input: z.in
       expectedRPID: env.RP_ID, requireUserVerification: true,
     });
   } catch {
-    throw denied('Không thể xác minh passkey trên thiết bị này.');
+    throw new AppError(403, 'ENROLLMENT_PASSKEY_INVALID', 'Không thể xác minh passkey trên thiết bị này.');
   }
-  if (!verified.verified || !verified.registrationInfo) throw denied('Không thể xác minh passkey trên thiết bị này.');
+  if (!verified.verified || !verified.registrationInfo) {
+    throw new AppError(403, 'ENROLLMENT_PASSKEY_INVALID', 'Không thể xác minh passkey trên thiết bị này.');
+  }
   const info = verified.registrationInfo;
   const deviceId = crypto.randomUUID();
-  const deviceProof = secret();
   const credentialKey = await digest(info.credential.id);
-  const secretHash = await hmac(env, 'device', deviceProof);
-  const now = iso();
   const data = await db.transaction(async tx => {
     const user = await currentActor(tx, actor);
     if (user.role !== 'employee') throw denied('Đăng ký thiết bị dành cho nhân viên.');
     const live = usable(await tx.get<Challenge>(challengePath(challenge.id)), user.id, 'register');
-    if (live.usedAt || live.value !== challenge.value) throw conflict('Phiên xác minh này đã được sử dụng.');
-    if (await tx.get<Credential>(credentialPath(credentialKey))) throw conflict('Passkey này đã được đăng ký. Hãy tạo passkey mới.');
+    checkRecovery(live);
+    if (live.usedAt) return previousResult(tx, user, live);
+    if (live.value !== challenge.value) throw conflict('Phiên xác minh này đã thay đổi. Hãy bắt đầu lại.');
+    if (await tx.get<Credential>(credentialPath(credentialKey))) {
+      throw new AppError(409, 'ENROLLMENT_PASSKEY_EXISTS', 'Passkey này đã được đăng ký. Hãy tạo passkey mới.');
+    }
+    const now = iso();
     const fp = must(live.fingerprintHash);
     const matches = await tx.query<Device>('devices', { filters: [eq('fingerprintHash', fp)] });
     const collisions = matches.filter(x => x.userId !== user.id && (x.fingerprintUntil ?? '') > now);
@@ -141,7 +183,10 @@ export async function register(env: Env, db: Database, actor: Actor, input: z.in
     const cred: Credential = { id: credentialKey, userId: user.id, deviceId, credentialId: info.credential.id,
       publicKey: base64(info.credential.publicKey), counter: info.credential.counter };
     const request: DeviceRequest = { id: deviceId, deviceId, userId: user.id, reason: must(live.reason), createdAt: now, status: 'pending' };
-    tx.set(challengePath(live.id), { ...live, usedAt: now, fingerprintHash: undefined, label: undefined, reason: undefined });
+    tx.set(challengePath(live.id), {
+      ...live, usedAt: now, fingerprintHash: undefined, label: undefined, reason: undefined,
+      ...(recoveryProofHash ? { assertionHash, deviceId, expiresAt: new Date(Date.parse(now) + enrollmentRecoveryMs).toISOString() } : {}),
+    });
     tx.set(devicePath(deviceId), device, true);
     tx.set(credentialPath(credentialKey), cred, true);
     tx.set(deviceRequestPath(deviceId), request, true);

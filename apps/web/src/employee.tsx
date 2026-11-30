@@ -336,9 +336,21 @@ function HistoryPage({ client, session, open, refresh }: Props) {
     </>}
   </>;
 }
-function MyDevice({ session, client, open, refresh }: Props) {
+function MyDevice({ session, client, open, refresh, refreshing, online, notify }: Props) {
+  const [recovering, setRecovering] = useState(false);
   const device = session.device;
   const pending = device?.state === 'pending';
+  const savedEnrollment = client.hasPendingEnrollment?.() ?? false;
+  const recover = async () => {
+    setRecovering(true);
+    try {
+      const restored = await client.resumeEnrollment?.();
+      if (restored) notify(restored.state === 'active' ? 'Đã khôi phục liên kết thiết bị.' : 'Đã khôi phục yêu cầu đăng ký. Hãy chờ quản trị viên duyệt.');
+      else notify('Lượt đăng ký đã hết hạn. Bạn có thể đăng ký lại.', true);
+      refresh();
+    } catch (error) { notify(errorText(error), true); }
+    finally { setRecovering(false); }
+  };
   const enroll = () => open({
     title: session.deviceAccess ? 'Yêu cầu đổi thiết bị' : 'Đăng ký thiết bị',
     note: 'Đặt tên dễ nhận biết và hoàn tất passkey trên thiết bị này. Quản trị viên sẽ xem xét yêu cầu.',
@@ -359,11 +371,17 @@ function MyDevice({ session, client, open, refresh }: Props) {
       <p>{session.deviceAccess ? 'Bạn có thể chấm công trên trình duyệt này.' : pending
         ? 'Yêu cầu đã gửi. Sau khi quản trị viên duyệt, hãy kiểm tra lại để mở chấm công.'
         : 'Đăng ký trình duyệt này và xác minh passkey. Quản trị viên sẽ duyệt trước khi bạn chấm công.'}</p>
-      {!pending && session.deviceIssue === 'fingerprint_changed' && <Notice>Trình duyệt đã thay đổi. Hãy đăng ký lại trên thiết bị này.</Notice>}
+      {savedEnrollment ? <Notice>Có lượt xác minh đã lưu trên trình duyệt này. Hãy khôi phục để lấy lại kết quả và tiếp tục dùng yêu cầu hiện có.</Notice>
+        : session.deviceIssue === 'fingerprint_changed' ? <Notice>Tín hiệu của trình duyệt đã thay đổi. Hãy thử mở WorkSync bằng đúng trình duyệt hoặc biểu tượng trên Màn hình chính đã dùng để đăng ký. Nếu vẫn gặp lỗi, gửi yêu cầu duyệt lại.</Notice>
+        : session.deviceIssue === 'binding_missing' ? <Notice>Tài khoản đã có thiết bị hoặc yêu cầu đăng ký, nhưng trình duyệt này thiếu mã liên kết. Hãy mở WorkSync tại nơi đã đăng ký, hoặc gửi yêu cầu mới nếu dữ liệu trình duyệt đã bị xóa.</Notice>
+        : session.deviceIssue === 'binding_invalid' ? <Notice>Mã liên kết đã lưu không còn hiệu lực. Hãy dùng trình duyệt đang được duyệt hoặc gửi yêu cầu đăng ký mới.</Notice> : null}
       <div className="notification-actions">
-        {pending && <button className="button primary" onClick={refresh}>Kiểm tra lại trạng thái</button>}
-        <button className={'button' + (pending || session.deviceAccess ? '' : ' primary')} onClick={enroll}>
-          {session.deviceAccess ? 'Yêu cầu đổi thiết bị' : pending ? 'Gửi lại yêu cầu' : 'Đăng ký thiết bị'} <ArrowRight size={16} /></button>
+        {savedEnrollment ? <button className="button primary" disabled={!online || recovering} onClick={() => void recover()}>
+          {recovering ? 'Đang khôi phục…' : 'Khôi phục đăng ký'}</button> : <>
+          {pending && <button className="button primary" disabled={!online || refreshing} onClick={refresh}>Kiểm tra lại trạng thái</button>}
+          <button className={'button' + (pending || session.deviceAccess ? '' : ' primary')} disabled={!online} onClick={enroll}>
+            {session.deviceAccess ? 'Yêu cầu đổi thiết bị' : pending ? 'Gửi lại yêu cầu' : 'Đăng ký thiết bị'} <ArrowRight size={16} /></button>
+        </>}
       </div>
       <details className="notification-guides"><summary>Thông tin passkey và quyền riêng tư</summary>
         {device?.createdAt && <p>Đăng ký ngày {dd(device.createdAt)}</p>}

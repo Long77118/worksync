@@ -4,10 +4,11 @@ import {
   onAuthStateChanged, reauthenticateWithCredential, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, updatePassword,
 } from '@firebase/auth';
 import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
-import type { Attendance, DeviceView } from '../../../packages/types';
+import type { Attendance } from '../../../packages/types';
 import { employeeAuthEmail, isEmployeeAuthEmail, normalizePhone } from '../../../packages/shared/accounts';
 import { type Call, type Client, UIError } from './client';
 import { disconnectBrowserPush } from './notification-client';
+import { finishEnrollment, getEnrollment, saveEnrollment } from './device-enrollment';
 
 const config = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY, authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
@@ -30,8 +31,28 @@ function fingerprint() {
 function readBinding(uid: string): Binding | undefined {
   try {
     const raw = localStorage.getItem('ws:device:' + uid);
-    return raw ? JSON.parse(raw) as Binding : undefined;
+    const value = raw ? JSON.parse(raw) as Binding | null : null;
+    return value && typeof value.deviceId === 'string' && typeof value.proof === 'string' ? value : undefined;
   } catch { return undefined; }
+}
+function enrollmentStorage() {
+  try { return window.localStorage; }
+  catch { throw new UIError('Hãy cho phép lưu dữ liệu trang web để liên kết trình duyệt này.'); }
+}
+
+async function idToken(user: { getIdToken(): Promise<string> }) {
+  const unavailable = new UIError('Dịch vụ đăng nhập tạm thời không phản hồi. Vui lòng thử lại.', 'IDENTITY');
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([user.getIdToken(), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(unavailable), 8000);
+    })]);
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : '';
+    if (code === 'auth/user-disabled' || code === 'auth/user-not-found') throw new UIError('Tài khoản đang bị vô hiệu hóa.', 'FORBIDDEN');
+    if (code === 'auth/user-token-expired' || code === 'auth/invalid-user-token') throw new UIError('Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.', 'SIGN_IN');
+    throw unavailable;
+  } finally { clearTimeout(timer); }
 }
 export function firebaseClient(): Client {
   const configured = Boolean(origin && Object.values(config).every(Boolean) && (origin.startsWith('https://') || import.meta.env.DEV));
@@ -51,7 +72,7 @@ export function firebaseClient(): Client {
     if (!navigator.onLine) throw new UIError('Mất kết nối Internet. Không thể xác thực chấm công.', 'OFFLINE');
     const user = signed();
     const stored = readBinding(user.uid);
-    const headers = new Headers({ Authorization: 'Bearer ' + await user.getIdToken() });
+    const headers = new Headers({ Authorization: 'Bearer ' + await idToken(user) });
     if (data) headers.set('Content-Type', 'application/json');
     if (stored) {
       headers.set('X-Device-ID', stored.deviceId);
@@ -66,7 +87,9 @@ export function firebaseClient(): Client {
       const value = await response.json().catch(() => null) as { error?: { message?: string; code?: string } } | null;
       throw new UIError(value?.error?.message ?? 'Máy chủ không thể hoàn tất yêu cầu.', value?.error?.code);
     }
-    return response.json() as Promise<T>;
+    return response.json().catch(() => {
+      throw new UIError('Kết nối với máy chủ WorkSync bị gián đoạn. Vui lòng thử lại.', 'NETWORK');
+    }) as Promise<T>;
   };
   return {
     demo: false, configured,
@@ -99,21 +122,44 @@ export function firebaseClient(): Client {
       await user.getIdToken(true);
     },
     call,
+    hasPendingEnrollment: () => {
+      const user = auth?.currentUser;
+      try { return Boolean(user && getEnrollment(enrollmentStorage(), user.uid)); }
+      catch { return false; }
+    },
+    resumeEnrollment: async () => {
+      const { uid } = signed();
+      const storage = enrollmentStorage();
+      const attempt = getEnrollment(storage, uid);
+      return attempt ? finishEnrollment(storage, uid, attempt, call) : null;
+    },
     prepareEnrollment: async (label, reason) => {
       if (!window.PublicKeyCredential || !window.isSecureContext) throw new UIError('Cần trình duyệt hỗ trợ passkey qua kết nối an toàn.');
       const user = signed();
+      const storage = enrollmentStorage();
+      if (getEnrollment(storage, user.uid)) throw new UIError('Đóng hộp thoại rồi chọn Khôi phục đăng ký để tiếp tục lượt đăng ký đã lưu.');
       try {
-        localStorage.setItem('ws:storage-check', '1');
-        localStorage.removeItem('ws:storage-check');
+        storage.setItem('ws:storage-check', '1');
+        storage.removeItem('ws:storage-check');
       } catch { throw new UIError('Hãy cho phép lưu dữ liệu trang web để liên kết trình duyệt này.'); }
       const { startRegistration } = await import('@simplewebauthn/browser');
+      const recoveryProof = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
       const { challengeId, options } = await call<{ challengeId: string; options: PublicKeyCredentialCreationOptionsJSON }>(
-        '/device/register/options', 'POST', { label, reason, fingerprint: await fingerprint() });
+        '/device/register/options', 'POST', { label, reason, fingerprint: await fingerprint(), recoveryProof });
       return async () => {
+        if (getEnrollment(storage, user.uid)) throw new UIError('Đóng hộp thoại rồi chọn Khôi phục đăng ký để tiếp tục lượt đăng ký đã lưu.');
         const response = await startRegistration({ optionsJSON: options });
-        const result = await call<{ device: DeviceView; proof: string }>('/device/register/finish', 'POST', { challengeId, response });
-        localStorage.setItem('ws:device:' + user.uid, JSON.stringify({ deviceId: result.device.id, proof: result.proof }));
-        return result.device;
+        if (signed().uid !== user.uid) throw new UIError('Tài khoản đã thay đổi. Hãy mở lại trang Thiết bị của tôi.', 'SIGN_IN');
+        const attempt = { challengeId, recoveryProof, response };
+        saveEnrollment(storage, user.uid, attempt);
+        try {
+          return await finishEnrollment(storage, user.uid, attempt, call);
+        } catch (error) {
+          if (getEnrollment(storage, user.uid)?.challengeId === challengeId) {
+            throw new UIError('Đã lưu lượt xác minh. Đóng hộp thoại rồi chọn Khôi phục đăng ký để kiểm tra kết quả.');
+          }
+          throw error;
+        }
       };
     },
     preparePunch: async action => {

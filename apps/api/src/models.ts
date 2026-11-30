@@ -22,6 +22,7 @@ export interface Challenge {
   expiresAt: string; usedAt?: string; deviceId?: string; assignmentId?: string;
   label?: string; reason?: string; fingerprintHash?: string; result?: Attendance;
   assertionHash?: string;
+  recoveryProofHash?: string;
 }
 export interface NetworkPolicy { networks: Network[] }
 

@@ -55,6 +55,12 @@ Chạy workflow **Deploy staging** trên nhánh `staging` lần đầu. Các l�
 3. Đăng nhập tài khoản nhân viên trên điện thoại, tạo passkey rồi duyệt yêu cầu bằng quản trị viên. Thử vào ca, ra ca, tải lại để kiểm tra trạng thái và chuyển sang mạng khác để kiểm tra hành vi từ chối khi IP ngoài danh sách.
 4. Sửa code, commit và push lên `staging`. Đợi GitHub Actions xanh rồi tải lại URL Pages hiện tại. Giữ nguyên URL trong suốt quá trình thử passkey.
 
+### Kiểm tra khôi phục đăng ký thiết bị
+
+- Sau khi xác minh passkey mà mất phản hồi, mở lại **Thiết bị của tôi** bằng đúng trình duyệt và chọn **Khôi phục đăng ký**. Kiểm tra quản trị viên chỉ thấy một yêu cầu kể cả khi thử lại sau khi đã duyệt.
+- Lượt đã được máy chủ ghi có thể khôi phục trong tối đa 24 giờ nếu trình duyệt vẫn giữ dữ liệu. Nếu máy chủ chưa nhận bước hoàn tất, thử lại ngay vì phiên xác minh ban đầu chỉ có hiệu lực trong hai phút. Nếu Safari và biểu tượng WorkSync trên Màn hình chính mở hai ngữ cảnh khác nhau, tiếp tục trong ngữ cảnh đã đăng ký.
+- Khi dịch vụ tài khoản tạm thời gián đoạn, chọn **Thử lại**. Với phiên đã hết hiệu lực, chọn **Đăng nhập lại**.
+
 - [Cloudflare Pages Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/)
 - [Cloudflare Workers trên workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
 - [Firebase Security Rules](https://firebase.google.com/docs/rules/manage-deploy)

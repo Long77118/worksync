@@ -75,7 +75,7 @@ export interface Session {
   user: User; now: string; device: DeviceView | null; deviceAccess: boolean;
   networkAllowed: boolean; networkName: string | null; workplaceName: string;
   sourceIp: string | null;
-  deviceIssue?: 'fingerprint_changed' | 'device_required';
+  deviceIssue?: 'fingerprint_changed' | 'device_required' | 'binding_missing' | 'binding_invalid';
 }
 export interface EmployeeHome {
   assignments: Assignment[]; records: Attendance[]; action: Action | null;

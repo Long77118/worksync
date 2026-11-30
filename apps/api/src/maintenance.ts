@@ -9,7 +9,10 @@ export async function cleanup(db: Database, maxBatches?: number) {
     const challenges = await db.query<Challenge>('authChallenges', { filters: [lt('expiresAt', now)], limit: 150 });
     if (!challenges.length) break;
     await db.transaction(async tx => {
-      for (const row of challenges) tx.delete('authChallenges/' + row.id);
+      const current = await tx.getMany<Challenge>(challenges.map(row => 'authChallenges/' + row.id));
+      for (const row of current) {
+        if (row && row.expiresAt < now) tx.delete('authChallenges/' + row.id);
+      }
     });
   }
   for (let batch = 0; batch < (maxBatches ?? 6); batch++) {

@@ -1,8 +1,19 @@
-import { SignJWT, createRemoteJWKSet, importPKCS8, jwtVerify } from 'jose';
+import { SignJWT, createRemoteJWKSet, errors, importPKCS8, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import type { Env } from './models';
 import { AppError } from './http';
 const encoder = new TextEncoder();
-const remote = createRemoteJWKSet(new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'));
+const remote = createRemoteJWKSet(
+  new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com'),
+  { timeoutDuration: 5000 },
+);
+const firebaseKey: JWTVerifyGetKey = async (header, token) => {
+  try {
+    return await remote(header, token);
+  } catch (error) {
+    if (error instanceof errors.JWKSNoMatchingKey) throw error;
+    throw new AppError(503, 'IDENTITY', 'Dịch vụ xác minh phiên đăng nhập tạm thời không phản hồi. Vui lòng thử lại.');
+  }
+};
 const accessCache = new Map<string, { token: string; until: number }>();
 const hex = (value: ArrayBuffer | Uint8Array) => Array.from(value instanceof Uint8Array ? value : new Uint8Array(value), x => x.toString(16).padStart(2, '0')).join('');
 export const secret = () => hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -20,7 +31,7 @@ export function equalHash(a: string, b: string) {
 }
 export async function verifyFirebase(token: string, project: string) {
   try {
-    const { payload } = await jwtVerify(token, remote, {
+    const { payload } = await jwtVerify(token, firebaseKey, {
       algorithms: ['RS256'], issuer: 'https://securetoken.google.com/' + project, audience: project,
       requiredClaims: ['sub', 'exp', 'iat', 'auth_time'],
     });
@@ -31,11 +42,12 @@ export async function verifyFirebase(token: string, project: string) {
     const firebase = payload.firebase as { tenant?: string; sign_in_provider?: string } | undefined;
     if (!firebase || firebase.tenant || firebase.sign_in_provider !== 'password') throw new Error();
     return { uid: payload.sub, authTime: payload.auth_time };
-  } catch {
+  } catch (error) {
+    if (error instanceof AppError) throw error;
     throw new AppError(401, 'SIGN_IN', 'Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.');
   }
 }
-export async function googleAccess(env: Env) {
+export async function googleAccess(env: Env, signal = AbortSignal.timeout(5000)) {
   if (!env.GOOGLE_SERVICE_EMAIL || !env.GOOGLE_PRIVATE_KEY) throw new AppError(503, 'CONFIG', 'Hệ thống chưa được cấu hình.');
   const cacheKey = env.GOOGLE_SERVICE_EMAIL;
   const cached = accessCache.get(cacheKey);
@@ -46,11 +58,15 @@ export async function googleAccess(env: Env) {
   const assertion = await new SignJWT({ scope: 'https://www.googleapis.com/auth/cloud-platform' })
     .setIssuer(env.GOOGLE_SERVICE_EMAIL).setAudience(endpoint).setIssuedAt().setExpirationTime('55m')
     .setProtectedHeader({ alg: 'RS256', typ: 'JWT' }).sign(key);
-  const res = await fetch(endpoint, { method: 'POST', body: new URLSearchParams({
-    grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion,
-  }) });
-  if (!res.ok) throw new AppError(503, 'GOOGLE_AUTH', 'Không thể kết nối dịch vụ dữ liệu.');
-  const data = await res.json() as { access_token: string; expires_in: number };
+  const unavailable = new AppError(503, 'GOOGLE_AUTH', 'Dịch vụ xác thực Google tạm thời không phản hồi. Vui lòng thử lại.');
+  let data: { access_token?: string; expires_in?: number } | null;
+  try {
+    const res = await fetch(endpoint, { method: 'POST', body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion,
+    }), signal });
+    data = res.ok ? await res.json() as typeof data : null;
+  } catch { throw unavailable; }
+  if (!data?.access_token || typeof data.expires_in !== 'number') throw unavailable;
   accessCache.set(cacheKey, { token: data.access_token, until: Date.now() + (data.expires_in - 90) * 1000 });
   return data.access_token;
 }

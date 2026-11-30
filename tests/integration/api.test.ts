@@ -116,12 +116,14 @@ beforeEach(async () => {
     return { ...actor, user: checkActor(await store.get<User>('users/' + match.id), actor) };
   } });
 });
-type RequestOptions = { as?: 'emp' | 'adm' | 'anonymous'; method?: string; data?: object; fingerprint?: string; proof?: string; origin?: string };
+type RequestOptions = { as?: 'emp' | 'adm' | 'anonymous'; method?: string; data?: object; fingerprint?: string; proof?: string | null; deviceId?: string; origin?: string };
 function api(path: string, opts: RequestOptions = {}) {
-  const headers = new Headers({
-    Origin: opts.origin ?? env.WEB_ORIGIN, 'X-Device-ID': 'dev', 'X-Device-Proof': opts.proof ?? fixtureSecret,
-    'X-Device-Fingerprint': opts.fingerprint ?? fingerprint,
-  });
+  const headers = new Headers({ Origin: opts.origin ?? env.WEB_ORIGIN });
+  if (opts.proof !== null) {
+    headers.set('X-Device-ID', opts.deviceId ?? 'dev');
+    headers.set('X-Device-Proof', opts.proof ?? fixtureSecret);
+    headers.set('X-Device-Fingerprint', opts.fingerprint ?? fingerprint);
+  }
   if (opts.as !== 'anonymous') headers.set('Authorization', 'Bearer ' + (opts.as ?? 'emp').padEnd(40, 'X'));
   if (opts.data) headers.set('Content-Type', 'application/json');
   return app.request('/v1' + path, { headers, method: opts.method ?? (opts.data ? 'POST' : 'GET'), body: opts.data && JSON.stringify(opts.data) }, env);
@@ -185,6 +187,10 @@ describe('Xác thực và phân quyền API', () => {
   it('tín hiệu thay đổi cần đăng ký lại, tín hiệu đúng không thay thế mã trình duyệt', async () => {
     const session = await api('/session', { fingerprint: 'changed-browser-123' });
     expect(await session.json()).toMatchObject({ deviceAccess: false, deviceIssue: 'fingerprint_changed' });
+    const missing = await api('/session', { proof: null });
+    expect(await missing.json()).toMatchObject({ device: null, deviceAccess: false, deviceIssue: 'binding_missing' });
+    const invalid = await api('/session', { proof: '3'.repeat(64) });
+    expect(await invalid.json()).toMatchObject({ device: null, deviceAccess: false, deviceIssue: 'binding_invalid' });
     expect((await api('/employee/punch/options', { data: { action: 'in' }, proof: '3'.repeat(64) })).status).toBe(403);
   });
   it('nhân viên không chỉnh sửa bảng công với API quản trị', async () => {
@@ -1095,6 +1101,67 @@ describe('Chấm công nhiều ca', () => {
   });
 });
 describe('Chấm công và đổi thiết bị', () => {
+  const recoveryProof = '8'.repeat(64);
+  async function enrollment() {
+    const options = await api('/device/register/options', { proof: null, data: {
+      label: 'Điện thoại mới', reason: 'Đổi sang thiết bị mới.', fingerprint, recoveryProof,
+    } });
+    expect(options.status).toBe(200);
+    const { challengeId } = await options.json() as { challengeId: string };
+    return { challengeId, recoveryProof, response: {
+      ...webauthn, authenticatorAttachment: 'platform', response: { clientDataJSON: 'YQ', attestationObject: 'Yg' },
+    } };
+  }
+  it('khôi phục cùng liên kết sau khi mất phản hồi, kể cả sau khi duyệt', async () => {
+    const data = await enrollment();
+    const send = () => api('/device/register/finish', { proof: null, data });
+    const [original, concurrent] = await Promise.all([send(), send()]);
+    expect(original.status).toBe(201);
+    expect(concurrent.status).toBe(201);
+    const result = await original.json() as { device: Device; proof: string };
+    expect(await concurrent.json()).toEqual(result);
+    expect(result.proof).not.toBe(recoveryProof);
+    const binding = { deviceId: result.device.id, proof: result.proof };
+    expect(await (await api('/session', binding)).json()).toMatchObject({ device: { id: result.device.id, state: 'pending' }, deviceAccess: false });
+    vi.setSystemTime(new Date(Date.parse(now) + 180_000));
+    expect(await (await send()).json()).toEqual(result);
+    expect((await api('/admin/device-requests/' + result.device.id, {
+      as: 'adm', data: { approve: true, reason: 'Đã kiểm tra với nhân viên.' },
+    })).status).toBe(200);
+    expect(await (await send()).json()).toEqual({ ...result, device: { ...result.device, state: 'active' } });
+    expect(await (await api('/session', binding)).json()).toMatchObject({ deviceAccess: true });
+    expect(await (await api('/session', { ...binding, fingerprint: 'changed-browser-123' })).json()).toMatchObject({
+      deviceAccess: false, deviceIssue: 'fingerprint_changed',
+    });
+    expect(await db.query('deviceRequests')).toHaveLength(1);
+    expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'device.requested' }] })).toHaveLength(1);
+    expect(JSON.stringify(await db.get('authChallenges/' + data.challengeId))).not.toContain(recoveryProof);
+    expect(JSON.stringify(await db.get('devices/' + result.device.id))).not.toContain(result.proof);
+    vi.setSystemTime(new Date(Date.parse(now) + 24 * 60 * 60_000));
+    expect(await (await send()).json()).toMatchObject({ error: { code: 'ENROLLMENT_EXPIRED' } });
+  });
+  it('chỉ trả liên kết cho cùng tài khoản, mã khôi phục và phản hồi passkey', async () => {
+    const data = await enrollment();
+    const send = (overrides: RequestOptions = {}) => api('/device/register/finish', { data, proof: null, ...overrides });
+    expect((await send({ data: { ...data, recoveryProof: undefined } })).status).toBe(409);
+    expect((await send()).status).toBe(201);
+    expect((await send({ as: 'anonymous' })).status).toBe(401);
+    expect((await send({ as: 'adm' })).status).toBe(409);
+    expect(await (await send({ data: { ...data, recoveryProof: '7'.repeat(64) } })).json())
+      .toMatchObject({ error: { code: 'ENROLLMENT_MISMATCH' } });
+    expect(await (await send({ data: { ...data, response: { ...data.response, response: { ...data.response.response, attestationObject: 'Yw' } } } })).json())
+      .toMatchObject({ error: { code: 'ENROLLMENT_USED' } });
+  });
+  it('thiết bị đã bị từ chối không thể lấy lại liên kết từ yêu cầu cũ', async () => {
+    const data = await enrollment();
+    const registration = await api('/device/register/finish', { data, proof: null });
+    const { device } = await registration.json() as { device: Device };
+    expect((await api('/admin/device-requests/' + device.id, {
+      as: 'adm', data: { approve: false, reason: 'Thiết bị không còn sử dụng.' },
+    })).status).toBe(200);
+    expect(await (await api('/device/register/finish', { data, proof: null })).json())
+      .toMatchObject({ error: { code: 'ENROLLMENT_INACTIVE' } });
+  });
   it('từ chối đăng ký passkey cross-platform mà vẫn cho phép platform dùng challenge', async () => {
     const options = await api('/device/register/options', { data: { label: 'Điện thoại mới', reason: 'Đổi sang thiết bị mới.', fingerprint } });
     expect(options.status).toBe(200);
@@ -1107,6 +1174,7 @@ describe('Chấm công và đổi thiết bị', () => {
     expect(await db.query('deviceRequests')).toHaveLength(0);
     expect(await db.get('authChallenges/' + challengeId)).not.toHaveProperty('usedAt');
     expect((await finishRegistration('platform')).status).toBe(201);
+    expect((await finishRegistration('platform')).status).toBe(409);
   });
   it('từ chối ngoài whitelist dù trình duyệt đã được duyệt', async () => {
     env.DEV_SOURCE_IP = '203.0.114.15';

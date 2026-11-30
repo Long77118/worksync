@@ -5,20 +5,28 @@ import type { User } from '../../../packages/types';
 import type { Reader } from './store';
 
 type FirebaseAccount = { localId: string; email?: string; disabled?: boolean; validSince?: string; passwordUpdatedAt?: number };
-async function identity<T>(env: Env, operation: string, data: object, signal?: AbortSignal): Promise<T> {
+async function identity<T>(env: Env, operation: string, data: object, signal = AbortSignal.timeout(8000)): Promise<T> {
   const endpoint = 'https://identitytoolkit.googleapis.com/v1/';
   const route = 'projects/' + env.FIREBASE_PROJECT_ID + '/accounts' + (operation ? ':' + operation : '');
-  const res = await fetch(endpoint + route, {
-    method: 'POST', headers: { Authorization: 'Bearer ' + await googleAccess(env), 'Content-Type': 'application/json' },
-    body: JSON.stringify(data), signal,
-  });
+  const unavailable = new AppError(503, 'IDENTITY', 'Dịch vụ tài khoản tạm thời không phản hồi. Vui lòng thử lại.');
+  const access = await googleAccess(env, signal);
+  let res: Response;
+  let result: unknown;
+  try {
+    res = await fetch(endpoint + route, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
+      body: JSON.stringify(data), signal,
+    });
+    result = await res.json();
+  } catch { throw unavailable; }
   if (!res.ok) {
-    const error = await res.json().catch(() => ({})) as { error?: { message?: string } };
-    if (['EMAIL_EXISTS', 'LOCAL_ID_EXISTS'].includes(error.error?.message ?? '')) throw conflict('Tài khoản đã tồn tại.');
-    if (res.status === 400 && error.error?.message?.includes('PASSWORD')) throw new AppError(400, 'PASSWORD', 'Mật khẩu không đáp ứng chính sách Firebase.');
-    throw new AppError(503, 'IDENTITY', 'Dịch vụ tài khoản chưa phản hồi. Vui lòng thử lại.');
+    const error = result as { error?: { message?: string } } | null;
+    if (['EMAIL_EXISTS', 'LOCAL_ID_EXISTS'].includes(error?.error?.message ?? '')) throw conflict('Tài khoản đã tồn tại.');
+    if (res.status === 400 && error?.error?.message?.includes('PASSWORD')) throw new AppError(400, 'PASSWORD', 'Mật khẩu không đáp ứng chính sách Firebase.');
+    throw unavailable;
   }
-  return res.json() as Promise<T>;
+  if (!result || typeof result !== 'object') throw unavailable;
+  return result as T;
 }
 export async function lookupAccount(env: Env, uid: string) {
   return (await identity<{ users?: FirebaseAccount[] }>(env, 'lookup', { localId: [uid] })).users?.[0] ?? null;
