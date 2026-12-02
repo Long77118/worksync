@@ -61,7 +61,7 @@ test('nhân viên: xem ca, xác nhận ra ca và kiểm tra lịch sử', async 
   await expect(page.getByRole('status', { name: 'Lượt chấm gần nhất' })).toContainText('Đã ra ca lúc');
   await page.getByRole('button', { name: 'Lịch sử', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Lịch sử chấm công' })).toBeVisible();
-  await expect(page.getByRole('button', { name: '26/11/2026, đã vào 2 ca' }).locator('.work-dot')).toBeVisible();
+  await expect(page.getByRole('button', { name: '26/11/2026, đã phân 2 ca, đã chấm 2 ca' }).locator('.work-dot')).toBeVisible();
   await expect(page.getByText('Ngày đi làm')).toBeVisible();
   await page.getByRole('button', { name: 'Tháng trước' }).click();
   await expect(page.getByRole('heading', { name: 'Tháng 10/2026' })).toBeVisible();
@@ -95,7 +95,8 @@ test('quản trị: xem trước, xác nhận và tắt lịch ca cố định t
     return dialog;
   };
   const dialog = await openSchedule();
-  await dialog.getByRole('combobox', { name: 'Mẫu ca', exact: true }).selectOption('day');
+  await dialog.getByRole('combobox', { name: 'Mẫu ca 1', exact: true }).selectOption('day');
+  await dialog.getByRole('combobox', { name: 'Mẫu ca 2', exact: true }).selectOption('overnight');
   await dialog.getByLabel('Ngày bắt đầu', { exact: true }).fill('2026-11-30');
   await dialog.getByLabel('Ngày kết thúc (tùy chọn)').fill('2026-12-02');
   const confirmation = dialog.getByRole('button', { name: 'Xác nhận lịch', exact: true });
@@ -105,7 +106,7 @@ test('quản trị: xem trước, xác nhận và tắt lịch ca cố định t
   await dialog.getByRole('checkbox', { name: 'Thứ Hai', exact: true }).check();
   await dialog.getByRole('checkbox', { name: 'Thứ Tư', exact: true }).check();
   await dialog.getByRole('button', { name: 'Xem trước', exact: true }).click();
-  await expect(dialog.getByRole('status')).toContainText('2 ca tạo hoặc cập nhật');
+  await expect(dialog.getByRole('status')).toContainText('4 ca tạo hoặc cập nhật');
   await expect(confirmation).toBeEnabled();
   await dialog.getByRole('checkbox', { name: 'Thứ Tư', exact: true }).uncheck();
   await expect(confirmation).toBeDisabled();
@@ -118,16 +119,31 @@ test('quản trị: xem trước, xác nhận và tắt lịch ca cố định t
   const assigned = page.getByRole('row', { name: /Nguyễn Hà Linh.*Ca hành chính/ });
   await expect(dayPicker).toHaveValue('2026-11-30');
   await expect(assigned).toBeVisible();
+  await expect(page.getByRole('row', { name: /Nguyễn Hà Linh.*Ca 2 · Ca đêm/ })).toBeVisible();
   await dayPicker.fill('2026-12-01');
   await expect(assigned).toHaveCount(0);
   await dayPicker.fill('2026-12-02');
   await expect(assigned).toBeVisible();
 
+  await page.getByRole('button', { name: 'Chế độ demo' }).click();
+  await page.getByRole('button', { name: 'Lịch sử', exact: true }).click();
+  await page.getByRole('button', { name: 'Tháng sau' }).click();
+  const future = page.getByRole('button', { name: '02/12/2026, đã phân 2 ca, đã chấm 0 ca' });
+  await expect(future).toContainText('2/0');
+  await future.click();
+  await expect(page.getByRole('list', { name: 'Các ca làm' }).getByRole('listitem')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Chế độ demo' }).click();
+  await page.goto('/#shifts');
+  await dayPicker.fill('2026-12-02');
+  await expect(assigned).toBeVisible();
+
   await openSchedule();
+  await expect(dialog.getByRole('combobox', { name: 'Mẫu ca 1', exact: true })).toHaveValue('day');
+  await expect(dialog.getByRole('combobox', { name: 'Mẫu ca 2', exact: true })).toHaveValue('overnight');
   await expect(dialog.getByRole('checkbox', { name: 'Thứ Hai', exact: true })).toBeChecked();
   await dialog.getByRole('checkbox', { name: 'Tự tạo ca theo lịch này' }).uncheck();
   await dialog.getByRole('button', { name: 'Xem trước', exact: true }).click();
-  await expect(dialog.getByRole('status')).toContainText('2 ca tự động gỡ');
+  await expect(dialog.getByRole('status')).toContainText('4 ca tự động gỡ');
   await confirmation.click();
   await expect(dialog.getByRole('status')).toContainText('Đã tắt lịch ca cố định');
   await dialog.getByRole('button', { name: 'Đóng', exact: true }).click();
@@ -248,7 +264,7 @@ test('nhân viên: xem tổng giờ và chọn điều chỉnh đúng ca trong c
   await page.goto('/');
   await page.getByRole('button', { name: 'Chế độ demo' }).click();
   await page.getByRole('button', { name: 'Lịch sử', exact: true }).click();
-  await page.getByRole('button', { name: '26/11/2026, đã vào 2 ca' }).click();
+  await page.getByRole('button', { name: '26/11/2026, đã phân 2 ca, đã chấm 2 ca' }).click();
   await expect(page.getByText('Tổng giờ đã làm · 12g 0p')).toBeVisible();
   await expect(page.getByRole('article', { name: /Ca 1 · Ca sáng/ })).toBeVisible();
   const afternoon = page.getByRole('article', { name: /Ca 2 · Ca chiều/ });
@@ -511,7 +527,7 @@ test('nhân viên: danh sách 1 và 0 ca, cùng dấu lịch có ca đi trễ', 
   await expect(page.getByRole('img', { name: 'Linh vật WorkSync đang nghỉ' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Không có lượt chấm' })).toBeDisabled();
   await page.getByRole('button', { name: 'Lịch sử', exact: true }).click();
-  const late = page.getByRole('button', { name: '26/11/2026, đã vào 2 ca, đi trễ 1 ca' });
+  const late = page.getByRole('button', { name: '26/11/2026, đã phân 2 ca, đã chấm 2 ca, đi trễ 1 ca' });
   await expect(late.locator('.late-dot')).toBeVisible();
 });
 test('bảng công: lọc tháng và tải tệp XLSX', async ({ page, browserName }, testInfo) => {

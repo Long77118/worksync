@@ -14,7 +14,7 @@ Worker xác minh loại challenge, origin, RP ID và user verification, rồi ki
 
 Mỗi nhân viên được phân tối đa ba ca theo ngày bắt đầu. Mẫu ca có thể qua đêm. Bản phân ca lưu tên, giờ và dung sai tại lúc phân. Check-in mở trước giờ bắt đầu 60 phút và đóng tại giờ kết thúc. Check-out có thể thực hiện đến 4 giờ sau giờ kết thúc. Hệ thống ưu tiên ca còn mở. Khi ca đó đã quá giờ kết thúc và ca kế tiếp đã mở check-in, lượt vào mới ghi nhận ca trước quên ra trong cùng giao dịch.
 
-Mỗi nhân viên có thể bật một lịch tự động, gồm lịch A/B hoặc một ca cố định lặp theo các thứ được chọn. Cả hai dùng cùng cơ chế xem trước và tự bổ sung 30 ngày tới. Lịch giữ ngày đã phân hoặc chỉnh tay, ca đã bắt đầu, ca đã có chấm công và ngày có yêu cầu điều chỉnh đang chờ. Ngày nghỉ đã duyệt được bỏ qua. Tắt lịch sẽ gỡ các ca tương lai do lịch đó tạo nếu ngày chưa được bảo vệ.
+Mỗi nhân viên có thể bật một lịch tự động, gồm lịch A/B hoặc 1–3 ca cố định lặp theo các thứ được chọn. Cả hai tự bổ sung 30 ngày tới. Khi lưu, Worker tính lại lịch trong giao dịch và so khớp mã xác nhận với bản xem trước. Lịch giữ từng ca đã phân, chỉnh hoặc gỡ tay, ca đã bắt đầu, ca đã chấm công và ca đang chờ điều chỉnh. Ngoại lệ cũ theo ngày vẫn áp dụng cho cả ngày. Ngày nghỉ đã duyệt được bỏ qua. Tắt lịch sẽ gỡ các ca tương lai do lịch đó tạo nếu ca chưa được bảo vệ.
 
 Tổng giờ dùng các lượt đã đóng và tính từ giờ muộn hơn giữa check-in và giờ bắt đầu ca. Các khoảng được tính công của cùng một người được phép chạm mốc nhưng phải tách biệt. Điều chỉnh chồng lên một lượt đã đóng hoặc thời gian đã trôi qua của ca đang mở bị từ chối. Quản trị viên có thể sửa lại khoảng giờ sau khi đối chiếu với nhân viên. Dữ liệu thời điểm là ISO UTC và ngày công theo Asia/Ho_Chi_Minh.
 

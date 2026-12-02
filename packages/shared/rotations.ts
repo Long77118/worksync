@@ -1,15 +1,21 @@
-import type { Assignment, RotationPhase, RotationPreview, ScheduleConfig, ShiftRotation } from '../types';
-import { assignmentFor, dayOffset, overlapsAssignment, workDate } from './attendance';
+import type { Assignment, FixedScheduleConfig, RotationChange, RotationPhase, RotationPreview, ScheduleConfig, ShiftRotation } from '../types';
+import { assignmentFor, assignmentKey, assignmentSlots, dayOffset, overlapsAssignment, workDate } from './attendance';
 
 export const rotationHorizon = 30;
-export const manualRotationIssue = 'Ngày có lịch đã phân tay hoặc đã chỉnh tay.';
-export const lockedRotationIssue = 'Ngày có ca đã bắt đầu, đã chấm công hoặc đang chờ điều chỉnh.';
+export const manualRotationIssue = 'Ca đã phân tay, chỉnh tay hoặc gỡ tay.';
+export const legacyRotationIssue = 'Ngày có ngoại lệ cũ cần giữ nguyên.';
+export const lockedRotationIssue = 'Ca đã bắt đầu, đã chấm công hoặc đang chờ điều chỉnh.';
+const overlapIssue = 'Khung giờ bị trùng trong ngày hoặc với ca qua đêm ở ngày liền kề.';
 const dayMs = 86_400_000;
 const weekday = (date: string) => new Date(date).getUTCDay();
 const phases = ['A', 'B'] as const;
 
 export function overlappingRotationPhase({ config, userId, shifts }: ShiftRotation) {
-  if (!config.enabled || config.mode === 'fixed') return undefined;
+  if (!config.enabled) return undefined;
+  if (config.mode === 'fixed') {
+    const rows = fixedScheduleSlots(config).map(({ shiftId, slot }) => assignmentFor(shifts[shiftId], userId, config.startDate, slot));
+    return rows.some(row => rows.some(other => overlapsAssignment(row, other))) ? 'cố định' : undefined;
+  }
   return phases.find(phase => {
     const [first, second] = phase === 'A' ? config.a : config.b;
     return overlapsAssignment(assignmentFor(shifts[first], userId, config.startDate, 1),
@@ -17,10 +23,24 @@ export function overlappingRotationPhase({ config, userId, shifts }: ShiftRotati
   });
 }
 
+export function fixedScheduleSlots(config: FixedScheduleConfig) {
+  return 'slots' in config ? [...config.slots].sort((a, b) => a.slot - b.slot) : [{ shiftId: config.shiftId, slot: config.slot }];
+}
+
 export const scheduleShiftIds = (config: ScheduleConfig) =>
-  config.mode === 'fixed' ? [config.shiftId] : [...new Set([...config.a, ...config.b])];
+  [...new Set(config.mode === 'fixed' ? fixedScheduleSlots(config).map(row => row.shiftId) : [...config.a, ...config.b])];
 export const scheduleActiveOn = (config: ScheduleConfig, date: string) =>
   config.enabled && (!config.endDate || config.endDate >= date);
+
+export const slotOverrideKey = (uid: string, date: string, slot = 1) =>
+  assignmentKey(uid, date) + '~slot' + slot;
+
+export async function checkedRotationPreview(rotation: ShiftRotation, preview: RotationPreview, revision: string | null) {
+  const hash = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(
+    JSON.stringify([rotation.userId, revision, rotation.config, rotation.shifts, preview]),
+  ));
+  return { ...preview, confirmation: Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('') };
+}
 
 function workdaysBefore(start: string, end: string, weeklyOff: Set<number>, daysOff: Set<string>) {
   const days = Math.max(0, (Date.parse(end) - Date.parse(start)) / dayMs);
@@ -35,19 +55,31 @@ function workdaysBefore(start: string, end: string, weeklyOff: Set<number>, days
   return workdays;
 }
 
-export function planRotation(rotation: ShiftRotation, now: string, assignments: Assignment[], protectedDates: ReadonlyMap<string, string>) {
+interface RotationSlotPlan {
+  current?: Assignment;
+  expected?: Assignment;
+  action: RotationChange['action'];
+  reason?: string;
+}
+
+export function planRotation(
+  rotation: ShiftRotation, now: string, assignments: Assignment[],
+  constraints: { dates: ReadonlyMap<string, string>; slots: ReadonlyMap<string, string>; approvedLeave: readonly string[] },
+) {
   const { userId, config, shifts } = rotation;
   const today = workDate(now);
   const through = dayOffset(today, rotationHorizon);
   const weeklyOff = new Set(config.weekdaysOff);
-  const daysOff = new Set(config.daysOff);
+  const approvedLeave = new Set(constraints.approvedLeave);
+  const daysOff = new Set([...config.daysOff, ...approvedLeave]);
   const fixed = config.mode === 'fixed';
   const weekly = !fixed && config.cadence === 'week';
   const startWeek = Date.parse(dayOffset(config.startDate, -((weekday(config.startDate) + 6) % 7)));
+  const fixedSlots = fixed ? fixedScheduleSlots(config) : [];
+  const byId = new Map(assignments.map(row => [row.id, row]));
   let workdays = fixed || weekly ? 0 : workdaysBefore(config.startDate, today, weeklyOff, daysOff);
   const days = Array.from({ length: rotationHorizon + 1 }, (_, offset) => {
     const date = dayOffset(today, offset);
-    const current = assignments.filter(assignment => assignment.date === date);
     const inRange = date >= config.startDate && (!config.endDate || date <= config.endDate);
     const working = config.enabled && inRange && !weeklyOff.has(weekday(date)) && !daysOff.has(date);
     let phase: RotationPhase | null = null;
@@ -55,42 +87,53 @@ export function planRotation(rotation: ShiftRotation, now: string, assignments: 
       const turn = weekly ? Math.floor((Date.parse(date) - startWeek) / (7 * dayMs)) : workdays++;
       phase = turn % 2 === 0 ? config.first : config.first === 'A' ? 'B' : 'A';
     }
-    const planned = fixed ? (working ? [[config.shiftId, config.slot] as const] : [])
-      : (phase === 'A' ? config.a : phase === 'B' ? config.b : []).map((id, index) => [id, index + 1] as const);
-    const expected = planned.map(([id, slot]) => ({ ...assignmentFor(shifts[id], userId, date, slot), rotationId: userId }));
-    const relevant = expected.length > 0 || current.some(row => row.rotationId === userId);
-    const issue = protectedDates.get(date)
-      ?? (current.some(row => row.rotationId !== userId) ? manualRotationIssue : undefined)
-      ?? (current.some(row => row.startsAt <= now) || expected.some(row => row.startsAt <= now) ? lockedRotationIssue : undefined);
-    return { date, phase, current, expected, issue, show: inRange || relevant };
+    const planned = fixed ? (working ? fixedSlots : [])
+      : (phase === 'A' ? config.a : phase === 'B' ? config.b : []).map((shiftId, index) => ({ shiftId, slot: index + 1 }));
+    const slots: RotationSlotPlan[] = [];
+    for (const slot of assignmentSlots) {
+      const key = assignmentKey(userId, date, slot);
+      const current = byId.get(key);
+      const item = planned.find(row => row.slot === slot);
+      const expected = item && { ...assignmentFor(shifts[item.shiftId], userId, date, slot), rotationId: userId };
+      if (!current && !expected) continue;
+      const reason = constraints.dates.get(date) ?? constraints.slots.get(key)
+        ?? (current && current.rotationId !== userId ? manualRotationIssue : undefined)
+        ?? (current && current.startsAt <= now || expected && expected.startsAt <= now ? lockedRotationIssue : undefined);
+      const same = current && expected && current.shiftId === expected.shiftId && current.name === expected.name
+        && current.startsAt === expected.startsAt && current.endsAt === expected.endsAt && current.graceMinutes === expected.graceMinutes;
+      slots.push({ current, expected, reason, action: reason || same ? 'keep' : !expected ? 'remove' : current ? 'update' : 'add' });
+    }
+    const note = approvedLeave.has(date) ? 'Nghỉ phép đã duyệt'
+      : !config.enabled ? 'Đã tắt lịch' : !inRange ? 'Ngoài thời gian áp dụng'
+        : daysOff.has(date) || weeklyOff.has(weekday(date)) ? 'Nghỉ theo lịch' : undefined;
+    return { date, phase, slots, note, show: inRange || slots.some(row => row.current?.rotationId === userId) };
   });
   const neighbors = assignments.filter(row => row.date < today || row.date > through);
-  // Once a day is held for review, its existing shifts also constrain the adjacent workdays.
+  const slots = days.flatMap(day => day.slots);
+  const resultingShift = (slot: RotationSlotPlan) => slot.action === 'keep' ? slot.current : slot.expected;
+  // Rejected updates retain their old shift, which may block another proposed shift.
   while (true) {
-    const resulting = [...neighbors, ...days.flatMap(day => day.issue ? day.current : day.expected)];
-    const conflicts = days.filter(day => !day.issue && day.expected.some(row =>
-      resulting.some(other => overlapsAssignment(row, other))));
+    const resulting = [...neighbors, ...slots.flatMap(slot => resultingShift(slot) ?? [])];
+    const conflicts = slots.filter(slot => (slot.action === 'add' || slot.action === 'update')
+      && resulting.some(other => overlapsAssignment(slot.expected!, other)));
     if (!conflicts.length) break;
-    for (const day of conflicts) day.issue = 'Khung giờ bị trùng trong ngày hoặc với ca qua đêm ở ngày liền kề.';
+    for (const slot of conflicts) { slot.action = 'keep'; slot.reason = overlapIssue; }
   }
-  const save: Assignment[] = [];
-  const remove: string[] = [];
-  for (const day of days) {
-    if (day.issue) continue;
-    const expected = new Map(day.expected.map(row => [row.id, row]));
-    for (const current of day.current) {
-      if (current.rotationId === userId && !expected.has(current.id)) remove.push(current.id);
-    }
-    for (const row of day.expected) {
-      const current = day.current.find(old => old.id === row.id);
-      if (!current || current.shiftId !== row.shiftId || current.name !== row.name || current.startsAt !== row.startsAt
-        || current.endsAt !== row.endsAt || current.graceMinutes !== row.graceMinutes) save.push(row);
-    }
-  }
+  const save = slots.flatMap(slot => slot.action === 'add' || slot.action === 'update' ? [slot.expected!] : []);
+  const remove = slots.flatMap(slot => slot.action === 'remove' ? [slot.current!.id] : []);
   const preview: RotationPreview = {
-    through, days: days.filter(day => day.show).map(day => ({
-      date: day.date, phase: day.phase, shifts: day.issue ? day.current : day.expected, issue: day.issue,
-    })),
+    through, days: days.filter(day => day.show).map(day => {
+      const changes = day.slots.map(({ action, current, expected, reason }): RotationChange => ({
+        action: action === 'keep' && !current ? 'skip' : action,
+        shift: (action === 'keep' || action === 'remove' ? current ?? expected : expected)!,
+        previous: action === 'update' ? current : undefined, reason,
+        // A blocked addition has the proposed shift in the comparison and no row in the resulting schedule.
+      }));
+      return {
+        date: day.date, phase: day.phase, note: day.note, shifts: day.slots.flatMap(slot => resultingShift(slot) ?? []),
+        changes, issue: [...new Set(changes.flatMap(change => change.reason ?? []))].join(' ') || undefined,
+      };
+    }),
     saved: save.length, removed: remove.length,
   };
   return { preview, save, remove };

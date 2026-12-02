@@ -1,11 +1,30 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import type { RotationConfig, RotationPreview, Shift, ShiftRotation, User } from '../../../packages/types';
+import type { CheckedRotationPreview, RotationConfig, RotationPreview, Shift, ShiftRotation, User } from '../../../packages/types';
 import { dayOffset } from '../../../packages/shared/attendance';
 import { scheduleActiveOn } from '../../../packages/shared/rotations';
-import { errorText, type Client } from './client';
+import { errorText, type Client, UIError } from './client';
 import { asText, dd, Fields, hm, Loading, Notice, Table } from './ui';
 
 const weekdays = ['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
+const changeLabels = { add: 'Thêm', update: 'Đổi', remove: 'Gỡ', keep: 'Giữ', skip: 'Bỏ qua' };
+const shiftHours = ({ name, startsAt, endsAt }: RotationPreview['days'][number]['shifts'][number]) =>
+  name + ' · ' + hm(startsAt) + '–' + hm(endsAt) + (dd(startsAt) !== dd(endsAt) ? ' hôm sau' : '');
+
+export function ScheduleChanges({ day }: { day: RotationPreview['days'][number] }) {
+  return <span className="stack-cell">{day.changes.map(change =>
+    <span key={change.shift.id}>
+      <strong>{changeLabels[change.action]} ca {change.shift.slot ?? 1}</strong> · {shiftHours(change.shift)}
+      {change.previous && <small>Trước đó {shiftHours(change.previous)}</small>}
+      {change.reason && <small className="attention">{change.reason}</small>}
+    </span>)}</span>;
+}
+
+export function ScheduleDaySummary({ day }: { day: RotationPreview['days'][number] }) {
+  return <span className="stack-cell">
+    {day.note && <strong>{day.note}</strong>}
+    <span>{day.shifts.length ? day.shifts.length + ' ca sau khi áp dụng' : 'Không có ca sau khi áp dụng'}</span>
+  </span>;
+}
 
 interface ConfigurationProps {
   client: Client; employeeId: string; today: string; shifts: Shift[];
@@ -16,7 +35,7 @@ function Configuration({ client, employeeId, today, shifts, initial, done }: Con
   const [revision, setRevision] = useState(initial?.revision ?? null);
   const [daysOff, setDaysOff] = useState(initial?.config.daysOff ?? []);
   const [offDate, setOffDate] = useState('');
-  const [preview, setPreview] = useState<{ config: RotationConfig; result: RotationPreview }>();
+  const [preview, setPreview] = useState<{ config: RotationConfig; result: CheckedRotationPreview }>();
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -39,7 +58,7 @@ function Configuration({ client, employeeId, today, shifts, initial, done }: Con
     if (input.weekdaysOff.length === 7) { setError('Hãy chọn ít nhất một ngày đi làm trong tuần.'); return; }
     setBusy(true);
     try {
-      const result = await client.call<RotationPreview>(path + '/preview', 'POST', input);
+      const result = await client.call<CheckedRotationPreview>(path + '/preview', 'POST', input);
       setPreview({ config: input, result });
     } catch (error) { setError(errorText(error)); }
     finally { setBusy(false); }
@@ -48,12 +67,21 @@ function Configuration({ client, employeeId, today, shifts, initial, done }: Con
     if (!preview) return;
     setBusy(true); setError('');
     try {
-      const value = await client.call<{ rotation: ShiftRotation; preview: RotationPreview }>(path, 'PUT', {
-        config: preview.config, expectedRevision: revision,
+      const value = await client.call<{ rotation: ShiftRotation; preview: CheckedRotationPreview }>(path, 'PUT', {
+        config: preview.config, expectedRevision: revision, confirmation: preview.result.confirmation,
       });
       setRevision(value.rotation.revision); setPreview({ ...preview, result: value.preview }); setSaved(true);
       done();
-    } catch (error) { setError(errorText(error)); }
+    } catch (error) {
+      setError(errorText(error));
+      if (error instanceof UIError && error.code === 'SCHEDULE_PREVIEW_CHANGED') {
+        setPreview(undefined);
+        try {
+          const result = await client.call<CheckedRotationPreview>(path + '/preview', 'POST', preview.config);
+          setPreview({ config: preview.config, result });
+        } catch (failure) { setError(errorText(failure)); }
+      }
+    }
     finally { setBusy(false); }
   }
   return <>
@@ -106,9 +134,8 @@ function Configuration({ client, employeeId, today, shifts, initial, done }: Con
         {' · '}{preview.result.removed} ca tự động gỡ khỏi lịch</p>
       <Table mobileCards headers={['Ngày', 'Lượt', 'Ca làm việc', 'Ghi chú']} rows={preview.result.days.map(day => ({
         key: day.date,
-        cells: [dd(day.date), day.phase ?? '—', <span className="stack-cell">{day.shifts.map(shift =>
-          <span key={shift.id}>{shift.name} · {hm(shift.startsAt)}–{hm(shift.endsAt)}</span>)}</span>,
-          day.issue ?? (day.phase ? 'Sẵn sàng' : preview.config.enabled ? 'Nghỉ hoặc ngoài kỳ lặp' : 'Đã tắt lịch lặp')],
+        cells: [dd(day.date), day.phase ?? '—', <ScheduleChanges day={day} />,
+          <ScheduleDaySummary day={day} />],
       }))} empty="Lịch chưa đến phạm vi tạo ca 30 ngày." />
     </div>}
   </>;

@@ -1,7 +1,7 @@
 import type { Assignment, Attendance, AttendanceRequest, ScheduleConfig, Shift, ShiftRotation, User } from '../../../packages/types';
 import { assignmentKey, assignmentSlots, dayOffset, workDate } from '../../../packages/shared/attendance';
-import { lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon, scheduleActiveOn, scheduleShiftIds } from '../../../packages/shared/rotations';
-import { conflict, iso, must } from './http';
+import { checkedRotationPreview, legacyRotationIssue, lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon, scheduleActiveOn, scheduleShiftIds, slotOverrideKey } from '../../../packages/shared/rotations';
+import { AppError, conflict, iso, must } from './http';
 import type { Actor } from './identity';
 import { audit, currentActor } from './records';
 import type { Database, Reader, Transaction } from './store';
@@ -14,7 +14,10 @@ const overridePath = (uid: string, date: string) => 'shiftRotationOverrides/' + 
 export const rotationCron = '*/5 * * * *';
 
 export function markManualRotationChange(tx: Transaction, assignment: Assignment | null | undefined) {
-  if (assignment?.rotationId) tx.set(overridePath(assignment.userId, assignment.date), { userId: assignment.userId, date: assignment.date });
+  if (assignment) {
+    const { userId, date, slot = 1 } = assignment;
+    tx.set('shiftRotationOverrides/' + slotOverrideKey(userId, date, slot), { userId, date, slot });
+  }
 }
 
 function nextRun(config: ScheduleConfig, today: string) {
@@ -41,7 +44,7 @@ async function rotationFor(db: Reader, uid: string, config: ScheduleConfig, exis
   const normalized = config.mode === 'fixed' ? config : { ...config, cadence: config.cadence ?? (prior?.mode !== 'fixed' ? prior?.cadence : undefined) ?? 'workday' };
   const rotation = { userId: uid, config: normalized, shifts, revision: crypto.randomUUID(), nextRunOn: nextRun(config, today) };
   const conflictDay = overlappingRotationPhase(rotation);
-  if (conflictDay) throw conflict('Hai ca của ngày ' + conflictDay + ' bị trùng giờ.');
+  if (conflictDay) throw conflict('Các ca trong lịch ' + conflictDay + ' bị trùng giờ.');
   return rotation;
 }
 
@@ -54,22 +57,27 @@ async function calendar(db: Reader, rotation: ShiftRotation, now: string, approv
   const current = keys(dates);
   const config = rotation.config;
   const first = config.mode !== 'fixed' && config.cadence !== 'week' && config.startDate < today ? config.startDate : today;
+  const overrideKeys = [...dates.map(date => overridePath(uid, date)),
+    ...dates.flatMap(date => assignmentSlots.map(slot => 'shiftRotationOverrides/' + slotOverrideKey(uid, date, slot)))];
   const [assignments, attendance, requests, overrides, extraDays] = await Promise.all([
     db.getMany<Assignment>(near.map(assignmentPath)),
     db.getMany<Attendance>(current.map(id => 'attendance/' + id)),
     db.getMany<AttendanceRequest>(current.map(id => 'attendanceRequests/' + id)),
-    db.getMany<{ date: string }>(dates.map(date => overridePath(uid, date))),
+    db.getMany<{ date: string }>(overrideKeys),
     approvedLeaveDates(db, uid, first, dates[dates.length - 1]),
   ]);
   const protectedDates = new Map<string, string>();
+  const protectedSlots = new Map<string, string>();
   dates.forEach((date, index) => {
-    if (overrides[index]) protectedDates.set(date, manualRotationIssue);
-    if (assignmentSlots.some((_, slot) => attendance[index * assignmentSlots.length + slot]
-      || requests[index * assignmentSlots.length + slot]?.status === 'pending')) protectedDates.set(date, lockedRotationIssue);
+    if (overrides[index]) protectedDates.set(date, legacyRotationIssue);
+  });
+  current.forEach((key, index) => {
+    if (overrides[dates.length + index]) protectedSlots.set(key, manualRotationIssue);
+    if (attendance[index] || requests[index]?.status === 'pending') protectedSlots.set(key, lockedRotationIssue);
   });
   if (approvedLeave) extraDays.push(approvedLeave);
-  return planRotation({ ...rotation, config: { ...rotation.config, daysOff: [...rotation.config.daysOff, ...extraDays] } },
-    now, assignments.filter((row): row is Assignment => row !== null && !removedShifts?.has(row.id)), protectedDates);
+  return planRotation(rotation, now, assignments.filter((row): row is Assignment => row !== null && !removedShifts?.has(row.id)),
+    { dates: protectedDates, slots: protectedSlots, approvedLeave: extraDays });
 }
 
 function applyPlan(tx: Transaction, plan: Awaited<ReturnType<typeof calendar>>) {
@@ -103,22 +111,29 @@ export async function applyApprovedLeave(tx: Transaction, uid: string, date: str
 }
 
 export async function previewRotation(db: Reader, uid: string, config: ScheduleConfig, now = iso()) {
-  const rotation = await rotationFor(db, uid, config, await getRotation(db, uid), now);
-  return (await calendar(db, rotation, now)).preview;
+  const current = await getRotation(db, uid);
+  const rotation = await rotationFor(db, uid, config, current, now);
+  return checkedRotationPreview(rotation, (await calendar(db, rotation, now)).preview, current?.revision ?? null);
 }
 
-export function saveRotation(db: Database, actor: Actor, uid: string, config: ScheduleConfig, expectedRevision: string | null, now = iso()) {
+export function saveRotation(
+  db: Database, actor: Actor, uid: string, config: ScheduleConfig, expectedRevision: string | null, confirmation: string, now = iso(),
+) {
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
     const current = await getRotation(tx, uid);
     if ((current?.revision ?? null) !== expectedRevision) throw conflict('Lịch lặp đã thay đổi. Hãy mở lại để xem bản mới.');
     const rotation = await rotationFor(tx, uid, config, current, now);
     const plan = await calendar(tx, rotation, now);
+    const preview = await checkedRotationPreview(rotation, plan.preview, expectedRevision);
+    if (preview.confirmation !== confirmation) {
+      throw new AppError(409, 'SCHEDULE_PREVIEW_CHANGED', 'Lịch đã thay đổi. Hãy kiểm tra bản xem trước mới rồi xác nhận lại.');
+    }
     applyPlan(tx, plan);
     tx.set(rotationPath(uid), rotation);
     audit(tx, actor.user.id, config.mode === 'fixed' ? 'shift.fixed_schedule_saved' : 'shift.rotation_saved', uid,
       config.startDate + ' · ' + plan.preview.through + ' · ' + plan.save.length + ' cập nhật · ' + plan.remove.length + ' gỡ', now);
-    return { rotation, preview: plan.preview };
+    return { rotation, preview };
   });
 }
 

@@ -293,6 +293,8 @@ input:not([type="checkbox"]),textarea,select { border:1px solid var(--line); pad
 .history-metric { display:grid; gap:6px; padding:10px; }.history-metric b { font-size:17px; }
 .calendar { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:3px; text-align:center; padding:0 12px 12px; }
 .calendar-label { font-size:10px; color:var(--muted); padding:4px 0; }
+.calendar-count-label { margin:0 0 6px; padding-inline:12px; color:var(--muted); font-size:11px; }
+.calendar-count { color:var(--muted); font-size:10px; line-height:1; font-variant-numeric:tabular-nums; }
 .calendar button { display:grid; place-items:center; align-content:center; gap:3px; border-radius:7px; min-height:34px; font-size:12px; color:var(--soft); }
 .calendar button.today { color:var(--accent); font-weight:700; }.calendar button[aria-pressed="true"] { background:var(--tint); color:var(--accent); font-weight:700; }
 .calendar i { height:4px; width:4px; border-radius:50%; }.calendar .work-dot { background:#10b981; }

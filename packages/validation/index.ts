@@ -58,10 +58,17 @@ export const rotationConfig = z.object({
   ...schedulePeriod, first: z.enum(['A', 'B']), cadence: z.enum(['workday', 'week']).optional(),
   a: z.tuple([id, id]), b: z.tuple([id, id]),
 }).strict().refine(validSchedulePeriod);
-export const scheduleConfig = z.union([rotationConfig, z.object({
-  ...schedulePeriod, mode: z.literal('fixed'), shiftId: id, slot: z.number().int().min(1).max(3),
-}).strict().refine(validSchedulePeriod)]);
-export const rotationSaveForm = z.object({ config: scheduleConfig, expectedRevision: z.uuid().nullable() }).strict();
+const fixedSlot = z.object({ shiftId: id, slot: z.number().int().min(1).max(3) }).strict();
+const fixedPeriod = { ...schedulePeriod, mode: z.literal('fixed') };
+export const scheduleConfig = z.union([
+  rotationConfig,
+  z.object({ ...fixedPeriod, slots: z.array(fixedSlot).min(1).max(3) }).strict()
+    .refine(config => validSchedulePeriod(config) && new Set(config.slots.map(row => row.slot)).size === config.slots.length),
+  z.object({ ...fixedPeriod, ...fixedSlot.shape }).strict().refine(validSchedulePeriod),
+]);
+export const rotationSaveForm = z.object({
+  config: scheduleConfig, expectedRevision: z.uuid().nullable(), confirmation: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
 const cidrInput = z.string().trim().max(80);
 const networkVersion = z.iso.datetime();
 export const networkForm = z.object({

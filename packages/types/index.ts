@@ -43,18 +43,27 @@ export interface RotationConfig extends SchedulePeriod {
   cadence?: 'workday' | 'week';
   a: [string, string]; b: [string, string];
 }
-export interface FixedScheduleConfig extends SchedulePeriod {
-  mode: 'fixed'; shiftId: string; slot: number;
-}
+export interface FixedScheduleSlot { shiftId: string; slot: number }
+export type FixedScheduleConfig = SchedulePeriod & { mode: 'fixed' } & (
+  | { slots: FixedScheduleSlot[] }
+  | FixedScheduleSlot
+);
 export type ScheduleConfig = RotationConfig | FixedScheduleConfig;
 export interface ShiftRotation {
   revision: string; userId: string; config: ScheduleConfig; shifts: Record<string, Shift>; nextRunOn?: string;
 }
 export interface RotationPreview {
   through: string;
-  days: { date: string; phase: RotationPhase | null; shifts: Assignment[]; issue?: string }[];
+  days: { date: string; phase: RotationPhase | null; shifts: Assignment[]; changes: RotationChange[]; issue?: string; note?: string }[];
   saved: number; removed: number;
 }
+export interface RotationChange {
+  action: 'add' | 'update' | 'remove' | 'keep' | 'skip';
+  shift: Assignment;
+  previous?: Assignment;
+  reason?: string;
+}
+export interface CheckedRotationPreview extends RotationPreview { confirmation: string }
 export interface Attendance {
   id: string; userId: string; date: string; assignmentId: string; shiftName: string;
   startsAt: string; endsAt: string; graceMinutes: number; checkIn: string; checkOut: string | null;

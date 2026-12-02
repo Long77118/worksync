@@ -11,7 +11,7 @@ import { builtInTemplates, defaultNotificationConfig, type NotificationLog } fro
 import { runNotifications } from '../../apps/api/src/notifications';
 import { runRotations } from '../../apps/api/src/rotations';
 import { notificationSubscriptionPath, type StoredSubscription } from '../../apps/api/src/notification-push';
-import type { Action, Attendance, AttendanceRequest, FixedScheduleConfig, LeaveRequest, RotationConfig, RotationPreview, ScheduleConfig, Shift, ShiftRotation, User } from '../../packages/types';
+import type { Action, Attendance, AttendanceRequest, CheckedRotationPreview, FixedScheduleConfig, LeaveRequest, RotationConfig, RotationPreview, ScheduleConfig, Shift, ShiftRotation, User } from '../../packages/types';
 
 vi.mock('../../apps/api/src/identity', async importOriginal => {
   const identity = await importOriginal<typeof import('../../apps/api/src/identity')>();
@@ -643,6 +643,15 @@ describe('Thông báo nhắc chấm công', () => {
     expect(await db.query('notificationLogs')).toHaveLength(0);
   });
 });
+async function confirmSchedule(path: string, config: ScheduleConfig, expectedRevision: string | null, confirmation?: string) {
+  if (!confirmation) {
+    const preview = await api(path + '/preview', { as: 'adm', data: config });
+    if (!preview.ok) return preview;
+    confirmation = (await preview.json() as CheckedRotationPreview).confirmation;
+  }
+  return api(path, { as: 'adm', method: 'PUT', data: { config, expectedRevision, confirmation } });
+}
+
 describe('Lịch lặp A/B', () => {
   const start = dayOffset(day, 1);
   const sunday = dayOffset(day, 2);
@@ -661,7 +670,7 @@ describe('Lịch lặp A/B', () => {
     for (const shift of templates) db.data.set('shifts/' + shift.id, shift);
   });
   const apply = (draft = config, expectedRevision: string | null = null) =>
-    api(base, { as: 'adm', method: 'PUT', data: { config: draft, expectedRevision } });
+    confirmSchedule(base, draft, expectedRevision);
   const at = (date: string, slot: number) => 'shiftAssignments/' + assignmentKey(employee.id, date, slot);
 
   it('xem trước hai ca theo lượt đi làm và tự gia hạn 30 ngày đúng một lần', async () => {
@@ -735,7 +744,7 @@ describe('Lịch lặp A/B', () => {
     const { rotation, preview } = await first.json() as { rotation: ShiftRotation; preview: RotationPreview };
     expect(preview.days.find(row => row.date === manualDay)?.issue).toMatch(/phân tay/);
     expect(await db.get(at(manualDay, 1))).toEqual(manual);
-    expect(await db.get(at(manualDay, 2))).toBeNull();
+    expect(await db.get(at(manualDay, 2))).toMatchObject({ rotationId: employee.id });
     const id = assignmentKey(employee.id, dayOffset(day, 6), 1);
     expect((await api('/admin/assignments/' + id, { as: 'adm', method: 'DELETE' })).status).toBe(200);
     const update = await apply({ ...config, daysOff: [dayOff, start] }, rotation.revision);
@@ -847,8 +856,8 @@ describe('Lịch ca cố định', () => {
   };
   const path = '/admin/rotations/emp';
   const preview = (data: ScheduleConfig) => api(path + '/preview', { as: 'adm', data });
-  const save = (draft: ScheduleConfig = config, expectedRevision: string | null = null) =>
-    api(path, { as: 'adm', method: 'PUT', data: { config: draft, expectedRevision } });
+  const save = (draft: ScheduleConfig = config, expectedRevision: string | null = null, confirmation?: string) =>
+    confirmSchedule(path, draft, expectedRevision, confirmation);
   const at = (date: string, slot = config.slot) => 'shiftAssignments/' + assignmentKey(employee.id, date, slot);
   const result = async (response: Response) => {
     expect(response.status).toBe(200);
@@ -889,6 +898,7 @@ describe('Lịch ca cố định', () => {
     expect((await api('/admin/assignments/' + assignmentKey(employee.id, thursday, config.slot), { method: 'DELETE', as: 'adm' })).status).toBe(200);
     const updated = await result(await save({ ...draft, shiftId: night.id }, rotation.revision));
     expect(updated.preview.days.find(row => row.date === start)?.issue).toMatch(/phân tay/);
+    expect(updated.preview.days.find(row => row.date === start)?.issue).toMatch(/ca qua đêm/);
     expect(updated.preview.days.find(row => row.date === tuesday)?.issue).toMatch(/chấm công/);
     expect(await db.get(at(start, 1))).toEqual(manual);
     expect(await db.get(at(start))).toBeNull();
@@ -936,10 +946,15 @@ describe('Lịch ca cố định', () => {
   });
 
   it('báo xung đột ca qua đêm và đối chiếu lại khi lưu sau bước xem trước', async () => {
-    const plan = await (await preview(config)).json() as RotationPreview;
+    const plan = await (await preview(config)).json() as CheckedRotationPreview;
     expect(plan.days.find(row => row.date === start)?.shifts).toHaveLength(1);
     const adjacentNight = assignmentFor(night, employee.id, dayOffset(start, -1), 3);
     db.data.set('shiftAssignments/' + adjacentNight.id, adjacentNight);
+    const stale = await save(config, null, plan.confirmation);
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: { code: 'SCHEDULE_PREVIEW_CHANGED' } });
+    expect(await db.get('shiftRotations/' + employee.id)).toBeNull();
+    expect(await db.get(at(wednesday))).toBeNull();
     const applied = await result(await save());
     expect(applied.preview.days.find(row => row.date === start)?.issue).toMatch(/ca qua đêm/);
     expect(await db.get(at(start))).toBeNull();
@@ -948,6 +963,37 @@ describe('Lịch ca cố định', () => {
     expect(overnight.preview.days.find(row => row.date === wednesday)?.shifts[0]).toMatchObject({
       startsAt: instant(wednesday, night.start), endsAt: instant(thursday, night.end),
     });
+  });
+
+  it('nâng lịch cũ một ca thành nhiều ca và giữ ngoại lệ đúng phạm vi', async () => {
+    const morning: Shift = { ...shift, id: 'morning', start: '06:00', end: '07:30' };
+    const evening: Shift = { ...shift, id: 'evening', start: '18:00', end: '21:00' };
+    db.data.set('shifts/' + morning.id, morning);
+    db.data.set('shifts/' + evening.id, evening);
+    const initial = await result(await save(config));
+    const firstSlot = assignmentFor(morning, employee.id, start);
+    db.data.set(at(start, 1), firstSlot);
+    db.data.set('shiftRotationOverrides/' + assignmentKey(employee.id, friday), { date: friday });
+    expect((await api('/admin/assignments/' + assignmentKey(employee.id, start, 2), { method: 'DELETE', as: 'adm' })).status).toBe(200);
+    const draft: FixedScheduleConfig = {
+      mode: 'fixed', startDate: start, endDate: friday, enabled: true, weekdaysOff: [0, 6], daysOff: [],
+      slots: [{ slot: 1, shiftId: morning.id }, { slot: 2, shiftId: shift.id }, { slot: 3, shiftId: evening.id }],
+    };
+    const overlap: FixedScheduleConfig = { ...draft, slots: [{ slot: 1, shiftId: shift.id }, { slot: 2, shiftId: shift.id }] };
+    expect((await preview(overlap)).status).toBe(409);
+    expect((await preview({ ...draft, slots: [{ slot: 1, shiftId: morning.id }, { slot: 1, shiftId: shift.id }] })).status).toBe(400);
+    vi.setSystemTime(new Date(instant(start, '09:00')));
+    const saved = await result(await save(draft, initial.rotation.revision));
+    expect(saved.preview.days.find(row => row.date === start)?.changes.map(change => change.action)).toEqual(['keep', 'skip', 'add']);
+    expect(await db.get(at(start, 1))).toEqual(firstSlot);
+    expect(await db.get(at(start))).toBeNull();
+    expect(await db.get(at(start, 3))).toMatchObject({ shiftId: evening.id });
+    expect(await db.get(at(wednesday, 1))).toMatchObject({ shiftId: morning.id });
+    expect(await db.get(at(wednesday, 2))).toMatchObject({ shiftId: shift.id });
+    expect(await db.get(at(wednesday, 3))).toMatchObject({ shiftId: evening.id });
+    expect(await db.get(at(friday, 1))).toBeNull();
+    expect(await db.get(at(friday, 2))).toMatchObject({ shiftId: shift.id });
+    expect(await db.get(at(friday, 3))).toBeNull();
   });
 
   it('yêu cầu tắt lịch đang áp dụng trước khi chuyển giữa ca cố định và A/B', async () => {

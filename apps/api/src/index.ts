@@ -255,7 +255,7 @@ export function createApp(deps: Dependencies = { database, authenticate }) {
   app.post('/v1/admin/rotations/:id/preview', async c => c.json(await previewRotation(c.var.db, param(c), await body(c, scheduleConfig))));
   app.put('/v1/admin/rotations/:id', async c => {
     const input = await body(c, rotationSaveForm);
-    return c.json(await saveRotation(c.var.db, c.var.actor, param(c), input.config, input.expectedRevision));
+    return c.json(await saveRotation(c.var.db, c.var.actor, param(c), input.config, input.expectedRevision, input.confirmation));
   });
   app.post('/v1/admin/assignments', async c => c.json(await assignShift(c.var.db, c.var.actor, await body(c, assignmentForm)), 201));
   app.post('/v1/admin/assignments/:id/reschedule', async c => c.json(await rescheduleAssignment(c.var.db, c.var.actor, param(c), await body(c, rescheduleForm))));

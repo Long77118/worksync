@@ -268,7 +268,9 @@ function HistoryPage({ client, session, open, refresh }: Props) {
   const assignments = data?.assignments ?? [];
   const byAssignment = new Map(assignments.map(shift => [shift.id, shift]));
   const dayRecords = new Map<string, Attendance[]>();
+  const dayAssignments = new Map<string, number>();
   for (const shift of assignments) {
+    dayAssignments.set(shift.date, (dayAssignments.get(shift.date) ?? 0) + 1);
     const row = byId.get(shift.id);
     if (!row) continue;
     const records = dayRecords.get(shift.date) ?? [];
@@ -296,20 +298,24 @@ function HistoryPage({ client, session, open, refresh }: Props) {
       <section className="card employee-card"><div className="card-head"><h2>Tháng {month.slice(5)}/{month.slice(0, 4)}</h2><div className="inline-actions">
         <button className="icon-button" aria-label="Tháng trước" onClick={() => selectMonth(-1)}><ChevronLeft size={20} /></button>
         <button className="icon-button" aria-label="Tháng sau" onClick={() => selectMonth(1)}><ChevronRight size={20} /></button>
-      </div></div><div className="calendar">
+      </div></div><p className="calendar-count-label">Số ca đã phân / đã chấm</p><div className="calendar">
         {['T2','T3','T4','T5','T6','T7','CN'].map(d => <span key={d} className="calendar-label">{d}</span>)}
         {Array.from({ length: monday }, (_, i) => <span key={'pad' + i} />)}
         {Array.from({ length: Number(to.slice(-2)) }, (_, i) => {
           const day = dayOffset(from, i);
           const records = dayRecords.get(day);
+          const planned = dayAssignments.get(day) ?? 0;
+          const punched = records?.length ?? 0;
           const late = records?.filter(row => row.lateMinutes > 0).length ?? 0;
           return <button key={day} aria-pressed={day === selected} aria-current={day === today ? 'date' : undefined}
-            aria-label={dd(day) + (records ? ', đã vào ' + records.length + ' ca' : '') + (late ? ', đi trễ ' + late + ' ca' : '')}
+            aria-label={dd(day) + ', đã phân ' + planned + ' ca, đã chấm ' + punched + ' ca' + (late ? ', đi trễ ' + late + ' ca' : '')}
             className={day === today ? 'today' : ''} onClick={() => setSelected(day)}>
-            {i + 1}<i className={late ? 'work-dot late-dot' : records ? 'work-dot' : ''} aria-hidden="true" /></button>;
+            {i + 1}{planned > 0 && <span className="calendar-count" aria-hidden="true">{planned}/{punched}</span>}
+            <i className={late ? 'work-dot late-dot' : records ? 'work-dot' : ''} aria-hidden="true" /></button>;
         })}</div></section>
       <section className="card employee-card"><div className="card-head"><div><h2>{selected ? 'Ngày ' + dd(selected) : 'Ca làm trong tháng'}</h2>
-        {selected && <p>Tổng giờ đã làm · {duration((dayRecords.get(selected) ?? []).reduce((total, row) => total + row.workedMinutes, 0))}</p>}</div>
+        {selected && <><p>Đã phân {dayAssignments.get(selected) ?? 0} ca · Đã chấm {dayRecords.get(selected)?.length ?? 0} ca</p>
+          <p>Tổng giờ đã làm · {duration((dayRecords.get(selected) ?? []).reduce((total, row) => total + row.workedMinutes, 0))}</p></>}</div>
         <button className="link-button" aria-pressed={!selected} onClick={() => setSelected(selected ? '' : today.startsWith(month) ? today : from)}>
           {selected ? 'Xem cả tháng' : 'Về một ngày'}</button></div>
         {shown.length ? <ul className="employee-history-list" aria-label="Các ca làm">{shown.map(shift => {
