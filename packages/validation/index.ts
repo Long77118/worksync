@@ -47,14 +47,21 @@ export const assignmentForm = z.object({
   userId: id, date, shiftId: id, slot: z.number().int().min(1).max(3).default(1), createOnly: z.boolean().optional(),
 }).strict();
 export const rescheduleForm = z.object({ date, expected: z.string().min(1).max(1024) }).strict();
-export const rotationConfig = z.object({
-  startDate: date, endDate: date.nullable(), first: z.enum(['A', 'B']), enabled: z.boolean(),
-  cadence: z.enum(['workday', 'week']).optional(),
-  a: z.tuple([id, id]), b: z.tuple([id, id]),
+const schedulePeriod = {
+  startDate: date, endDate: date.nullable(), enabled: z.boolean(),
   weekdaysOff: z.array(z.number().int().min(0).max(6)).max(7).transform(values => [...new Set(values)]),
   daysOff: z.array(date).max(1000).transform(values => [...new Set(values)].sort()),
-}).strict().refine(config => (!config.endDate || config.endDate >= config.startDate) && config.weekdaysOff.length < 7);
-export const rotationSaveForm = z.object({ config: rotationConfig, expectedRevision: z.uuid().nullable() }).strict();
+};
+const validSchedulePeriod = (config: { startDate: string; endDate: string | null; weekdaysOff: number[] }) =>
+  (!config.endDate || config.endDate >= config.startDate) && config.weekdaysOff.length < 7;
+export const rotationConfig = z.object({
+  ...schedulePeriod, first: z.enum(['A', 'B']), cadence: z.enum(['workday', 'week']).optional(),
+  a: z.tuple([id, id]), b: z.tuple([id, id]),
+}).strict().refine(validSchedulePeriod);
+export const scheduleConfig = z.union([rotationConfig, z.object({
+  ...schedulePeriod, mode: z.literal('fixed'), shiftId: id, slot: z.number().int().min(1).max(3),
+}).strict().refine(validSchedulePeriod)]);
+export const rotationSaveForm = z.object({ config: scheduleConfig, expectedRevision: z.uuid().nullable() }).strict();
 const cidrInput = z.string().trim().max(80);
 const networkVersion = z.iso.datetime();
 export const networkForm = z.object({

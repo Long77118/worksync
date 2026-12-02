@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { RotationConfig, RotationPreview, Shift, ShiftRotation, User } from '../../../packages/types';
 import { dayOffset } from '../../../packages/shared/attendance';
+import { scheduleActiveOn } from '../../../packages/shared/rotations';
 import { errorText, type Client } from './client';
 import { asText, dd, Fields, hm, Loading, Notice, Table } from './ui';
 
@@ -19,8 +20,8 @@ function Configuration({ client, employeeId, today, shifts, initial, done }: Con
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const config = initial?.config;
-  const available = [...new Map([...Object.values(initial?.shifts ?? {}), ...shifts].map(shift => [shift.id, shift])).values()];
+  const config = initial?.config.mode !== 'fixed' ? initial?.config : undefined;
+  const available = [...new Map([...Object.values(config ? initial?.shifts ?? {} : {}), ...shifts].map(shift => [shift.id, shift])).values()];
   const options = available.map(shift => ({ value: shift.id, label: shift.name + ' (' + shift.start + '–' + shift.end + ')' }));
   function invalidate() { setPreview(undefined); setSaved(false); setError(''); }
   async function showPreview(event: FormEvent<HTMLFormElement>) {
@@ -124,12 +125,15 @@ function EmployeeRotation({ client, employeeId, today, shifts, done }: Omit<Conf
     return () => { active = false; };
   }, [client, employeeId]);
   if (error) return <Notice>{error}</Notice>;
+  if (rotation?.config.mode === 'fixed' && scheduleActiveOn(rotation.config, today)) {
+    return <Notice>Nhân viên đang dùng lịch ca cố định. Mở Phân ca → Lặp theo ngày trong tuần để tắt lịch trước khi chuyển sang A/B.</Notice>;
+  }
   return rotation === undefined ? <Loading /> : <Configuration client={client} employeeId={employeeId} today={today}
     shifts={shifts} initial={rotation} done={done} />;
 }
 
-export function RotationSettings({ client, staff, today, shifts, done }: {
-  client: Client; staff: User[]; today: string; shifts: Shift[]; done(): void;
+export function RotationSettings({ client, staff, today, shifts, done, revision }: {
+  client: Client; staff: User[]; today: string; shifts: Shift[]; done(): void; revision: number;
 }) {
   const [employeeId, setEmployeeId] = useState('');
   return <details className="card section-card rotation-settings">
@@ -139,6 +143,6 @@ export function RotationSettings({ client, staff, today, shifts, done }: {
       <option value="">Chọn nhân viên</option>
       {staff.filter(user => user.enabled).map(user => <option key={user.id} value={user.id}>{user.name}</option>)}
     </select></label>
-    {employeeId && <EmployeeRotation key={employeeId} client={client} employeeId={employeeId} today={today} shifts={shifts} done={done} />}
+    {employeeId && <EmployeeRotation key={employeeId + ':' + revision} client={client} employeeId={employeeId} today={today} shifts={shifts} done={done} />}
   </details>;
 }

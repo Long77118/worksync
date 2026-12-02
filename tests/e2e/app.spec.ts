@@ -85,6 +85,54 @@ test('quản trị: chọn thứ tự ca 2 và 3 cho cùng một nhân viên', a
   await expect(afternoon).toBeVisible();
   await expect(page.getByRole('row', { name: /Nguyễn Hà Linh.*Ca 3 · Ca đêm/ })).toBeVisible();
 });
+test('quản trị: xem trước, xác nhận và tắt lịch ca cố định theo thứ', async ({ page }) => {
+  await page.goto('/#shifts');
+  const openSchedule = async () => {
+    await page.getByRole('button', { name: 'Phân ca', exact: true }).click();
+    await page.getByRole('button', { name: 'Lặp theo ngày trong tuần', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Lặp theo ngày trong tuần' });
+    await dialog.getByRole('combobox', { name: 'Nhân viên', exact: true }).selectOption('emp1');
+    return dialog;
+  };
+  const dialog = await openSchedule();
+  await dialog.getByRole('combobox', { name: 'Mẫu ca', exact: true }).selectOption('day');
+  await dialog.getByLabel('Ngày bắt đầu', { exact: true }).fill('2026-11-30');
+  await dialog.getByLabel('Ngày kết thúc (tùy chọn)').fill('2026-12-02');
+  const confirmation = dialog.getByRole('button', { name: 'Xác nhận lịch', exact: true });
+  await expect(confirmation).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Xem trước', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toContainText('Hãy chọn ít nhất một ngày đi làm');
+  await dialog.getByRole('checkbox', { name: 'Thứ Hai', exact: true }).check();
+  await dialog.getByRole('checkbox', { name: 'Thứ Tư', exact: true }).check();
+  await dialog.getByRole('button', { name: 'Xem trước', exact: true }).click();
+  await expect(dialog.getByRole('status')).toContainText('2 ca tạo hoặc cập nhật');
+  await expect(confirmation).toBeEnabled();
+  await dialog.getByRole('checkbox', { name: 'Thứ Tư', exact: true }).uncheck();
+  await expect(confirmation).toBeDisabled();
+  await dialog.getByRole('checkbox', { name: 'Thứ Tư', exact: true }).check();
+  await dialog.getByRole('button', { name: 'Xem trước', exact: true }).click();
+  await confirmation.click();
+  await expect(dialog.getByRole('status')).toContainText('Đã lưu lịch ca cố định');
+  await dialog.getByRole('button', { name: 'Đóng', exact: true }).click();
+  const dayPicker = page.getByLabel('Ngày làm việc', { exact: true });
+  const assigned = page.getByRole('row', { name: /Nguyễn Hà Linh.*Ca hành chính/ });
+  await expect(dayPicker).toHaveValue('2026-11-30');
+  await expect(assigned).toBeVisible();
+  await dayPicker.fill('2026-12-01');
+  await expect(assigned).toHaveCount(0);
+  await dayPicker.fill('2026-12-02');
+  await expect(assigned).toBeVisible();
+
+  await openSchedule();
+  await expect(dialog.getByRole('checkbox', { name: 'Thứ Hai', exact: true })).toBeChecked();
+  await dialog.getByRole('checkbox', { name: 'Tự tạo ca theo lịch này' }).uncheck();
+  await dialog.getByRole('button', { name: 'Xem trước', exact: true }).click();
+  await expect(dialog.getByRole('status')).toContainText('2 ca tự động gỡ');
+  await confirmation.click();
+  await expect(dialog.getByRole('status')).toContainText('Đã tắt lịch ca cố định');
+  await dialog.getByRole('button', { name: 'Đóng', exact: true }).click();
+  await expect(assigned).toHaveCount(0);
+});
 test('quản trị: tạo, đặt lại mật khẩu và xóa tài khoản số điện thoại', async ({ page }) => {
   await page.goto('/#employees');
   await page.getByRole('button', { name: 'Thêm nhân viên' }).click();

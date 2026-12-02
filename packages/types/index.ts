@@ -34,13 +34,21 @@ export interface Assignment {
   rotationId?: string;
 }
 export type RotationPhase = 'A' | 'B';
-export interface RotationConfig {
-  startDate: string; endDate: string | null; first: RotationPhase; enabled: boolean;
-  cadence?: 'workday' | 'week';
-  a: [string, string]; b: [string, string]; weekdaysOff: number[]; daysOff: string[];
+interface SchedulePeriod {
+  startDate: string; endDate: string | null; enabled: boolean;
+  weekdaysOff: number[]; daysOff: string[];
 }
+export interface RotationConfig extends SchedulePeriod {
+  mode?: undefined; first: RotationPhase;
+  cadence?: 'workday' | 'week';
+  a: [string, string]; b: [string, string];
+}
+export interface FixedScheduleConfig extends SchedulePeriod {
+  mode: 'fixed'; shiftId: string; slot: number;
+}
+export type ScheduleConfig = RotationConfig | FixedScheduleConfig;
 export interface ShiftRotation {
-  revision: string; userId: string; config: RotationConfig; shifts: Record<string, Shift>; nextRunOn?: string;
+  revision: string; userId: string; config: ScheduleConfig; shifts: Record<string, Shift>; nextRunOn?: string;
 }
 export interface RotationPreview {
   through: string;

@@ -29,6 +29,7 @@ export const auditLabel: Record<string, string> = {
   'shift.assigned': 'đã phân ca', 'shift.reassigned': 'đã đổi ca', 'shift.unassigned': 'đã gỡ ca',
   'shift.rescheduled': 'đã chuyển ngày làm việc',
   'shift.rotation_saved': 'đã lưu lịch lặp A/B', 'shift.rotation_generated': 'đã bổ sung lịch lặp A/B',
+  'shift.fixed_schedule_saved': 'đã lưu lịch ca cố định', 'shift.fixed_schedule_generated': 'đã bổ sung lịch ca cố định',
   'leave.requested': 'đã gửi đơn xin nghỉ', 'leave.approved': 'đã duyệt đơn nghỉ', 'leave.rejected': 'đã từ chối đơn nghỉ',
   'security.denied': 'bị từ chối thao tác', 'admin.initialized': 'đã khởi tạo quản trị viên',
   'settings.updated': 'đã cập nhật cài đặt', 'attendance.request_approved': 'đã duyệt điều chỉnh', 'attendance.request_rejected': 'đã từ chối điều chỉnh',

@@ -3,11 +3,11 @@ import {
   monthDates, recordsWithMissingOut, requestedTimesFit, workedOverlap, workDate, workDates,
 } from '../../../packages/shared/attendance';
 import { canonicalCidr, matchNetwork, replacementNetworkCidr } from '../../../packages/shared/network';
-import { lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon } from '../../../packages/shared/rotations';
+import { lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon, scheduleActiveOn, scheduleShiftIds } from '../../../packages/shared/rotations';
 import type {
-  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, LeaveRequest, MonthlyTimesheet, Network, NetworkPageData, Role, RotationConfig, Session, Settings, Shift, ShiftRotation, User,
+  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, LeaveRequest, MonthlyTimesheet, Network, NetworkPageData, Role, ScheduleConfig, Session, Settings, Shift, ShiftRotation, User,
 } from '../../../packages/types';
-import { adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, rescheduleForm, rotationConfig, rotationSaveForm } from '../../../packages/validation';
+import { adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, rescheduleForm, rotationSaveForm, scheduleConfig } from '../../../packages/validation';
 import type { Call, Client } from './client';
 import { UIError } from './client';
 import { demoNotifications } from './notification-demo';
@@ -155,17 +155,21 @@ export function demoClient(): Client {
   const requireWorkingDay = (userId: string, date: string) => {
     if (leaveApproved(userId, date)) throw new UIError('Ngày này đã được duyệt nghỉ.');
   };
-  const rotationCalendar = (uid: string, config: RotationConfig) => {
+  const rotationCalendar = (uid: string, config: ScheduleConfig) => {
     if (!data.staff.some(user => user.id === uid && user.enabled)) throw new UIError('Chỉ lập lịch cho nhân viên đang hoạt động.');
     const current = data.rotations?.[uid];
-    const shifts = Object.fromEntries([...new Set([...config.a, ...config.b])].map(id => {
+    const prior = current?.config;
+    if (prior && prior.mode !== config.mode && scheduleActiveOn(prior, workDate(now()))) {
+      throw new UIError('Hãy tắt lịch tự động đang áp dụng cho nhân viên này trước khi đổi loại lịch.');
+    }
+    const shifts = Object.fromEntries(scheduleShiftIds(config).map(id => {
       const old = current && Object.hasOwn(current.shifts, id) ? current.shifts[id] : undefined;
       const shift = data.shifts.find(row => row.id === id) ?? old;
       if (!shift) throw new UIError('Không tìm thấy mẫu ca.');
       return [id, shift];
     }));
-    const cadence = config.cadence ?? current?.config.cadence ?? 'workday';
-    const rotation = { revision: createId(), userId: uid, config: { ...config, cadence }, shifts };
+    const normalized = config.mode === 'fixed' ? config : { ...config, cadence: config.cadence ?? (prior?.mode !== 'fixed' ? prior?.cadence : undefined) ?? 'workday' };
+    const rotation = { revision: createId(), userId: uid, config: normalized, shifts };
     const conflictDay = overlappingRotationPhase(rotation);
     if (conflictDay) throw new UIError('Hai ca của ngày ' + conflictDay + ' bị trùng giờ.');
     return { rotation, plan: calendar(rotation) };
@@ -303,7 +307,7 @@ export function demoClient(): Client {
     if (collection === 'rotations' && id) {
       if (method === 'GET') return (data.rotations?.[id] ?? null) as T;
       if (method === 'POST' && operation === 'preview') {
-        const draft = rotationConfig.safeParse(input);
+        const draft = scheduleConfig.safeParse(input);
         if (!draft.success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
         return rotationCalendar(id, draft.data).plan.preview as T;
       }
@@ -315,7 +319,7 @@ export function demoClient(): Client {
       const { rotation, plan } = rotationCalendar(id, draft.data.config);
       applyCalendar(plan);
       (data.rotations ??= {})[id] = rotation;
-      addAudit('shift.rotation_saved', id);
+      addAudit(rotation.config.mode === 'fixed' ? 'shift.fixed_schedule_saved' : 'shift.rotation_saved', id);
       return { rotation, preview: plan.preview } as T;
     }
     if (collection === 'leave-requests' && id) {

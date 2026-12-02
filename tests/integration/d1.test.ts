@@ -5,8 +5,9 @@ import { D1Store, type D1Binding } from '../../apps/api/src/d1-store';
 import { createApp } from '../../apps/api/src/index';
 import { hmac } from '../../apps/api/src/crypto';
 import type { Env } from '../../apps/api/src/models';
-import type { Action, Attendance, Audit, User } from '../../packages/types';
-import { assignmentFor, instant } from '../../packages/shared/attendance';
+import { runRotations, saveRotation } from '../../apps/api/src/rotations';
+import type { Action, Attendance, Audit, FixedScheduleConfig, Shift, User } from '../../packages/types';
+import { assignmentFor, assignmentKey, instant } from '../../packages/shared/attendance';
 
 vi.mock('@simplewebauthn/server', async importOriginal => {
   const library = await importOriginal<typeof import('@simplewebauthn/server')>();
@@ -96,6 +97,37 @@ describe('D1 WorkSync storage', () => {
       ORDER BY json_extract(body, '$.date'), id`)
       .all('shiftAssignments', 'emp', '2026-11-30');
     expect(JSON.stringify(plan)).toContain('USING INDEX ws_user');
+  });
+
+  it('materializes and extends a fixed schedule using the same D1 calendar as attendance', async () => {
+    markImported();
+    const now = instant('2026-11-30', '07:00');
+    const admin: User = { id: 'adm', name: 'Quản trị', role: 'admin', enabled: true, team: '', createdAt: now };
+    const employee: User = { ...admin, id: 'emp', name: 'Linh', role: 'employee' };
+    const shift: Shift = { id: 'ca-dem', name: 'Ca đêm', start: '22:00', end: '06:00', graceMinutes: 5 };
+    const dateOff = '2026-12-02';
+    await db.transaction(async tx => {
+      tx.set('users/adm', admin);
+      tx.set('users/emp', employee);
+      tx.set('shifts/' + shift.id, shift);
+      tx.set('notificationDaysOff/' + assignmentKey(employee.id, dateOff), { status: 'approved' });
+    });
+    const config: FixedScheduleConfig = {
+      mode: 'fixed', shiftId: shift.id, slot: 1, enabled: true, startDate: '2026-11-30', endDate: null,
+      weekdaysOff: [0], daysOff: [],
+    };
+    const saved = await saveRotation(db, { user: admin, authTime: Date.parse(now) / 1000 }, employee.id, config, null, now);
+    expect(saved.preview.saved).toBe(26);
+    const path = (date: string) => 'shiftAssignments/' + assignmentKey(employee.id, date);
+    expect(await db.get(path(dateOff))).toBeNull();
+    expect(await db.get(path(config.startDate))).toMatchObject({ endsAt: instant('2026-12-01', '06:00') });
+    const runAt = instant('2026-12-01', '00:05');
+    await runRotations(db, runAt, true);
+    await runRotations(db, runAt, true);
+    expect(await db.get(path('2026-12-31'))).toMatchObject({ shiftId: shift.id, rotationId: employee.id });
+    expect((await db.query<Audit>('auditLogs')).map(audit => audit.action).sort()).toEqual([
+      'shift.fixed_schedule_generated', 'shift.fixed_schedule_saved',
+    ]);
   });
 
   it('retries concurrent transactions and keeps the original checkout and audit for a used challenge', async () => {

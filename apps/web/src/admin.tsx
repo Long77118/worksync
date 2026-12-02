@@ -9,6 +9,7 @@ import { actionButton, deleteButton, EditSection, editButton, textField } from '
 import { adjustmentFields, adjustmentInput, asDateTime, reasonField } from './adjustment-form';
 import type { Client } from './client';
 import { errorText, UIError } from './client';
+import { FixedSchedule } from './fixed-schedule';
 import { MonthlyTimesheetExport } from './monthly-timesheet';
 import { AdminNotifications } from './notifications';
 import { RotationSettings } from './rotations';
@@ -144,6 +145,7 @@ function AssignmentPreview({ client, userId, date, range, assignments, template,
 function Shifts({ client, data, open, session, range, setRange, refresh }: Props) {
   const today = workDate(session.now);
   const [date, setDate] = useState(today);
+  const [scheduleVersion, setScheduleVersion] = useState(0);
   const change = (shift?: Shift) => open({
     title: shift ? 'Sửa mẫu ca' : 'Tạo mẫu ca',
     fields: [textField('name', 'Tên ca', shift?.name), { name: 'start', label: 'Giờ bắt đầu', type: 'time', value: shift?.start ?? '08:00' },
@@ -161,6 +163,7 @@ function Shifts({ client, data, open, session, range, setRange, refresh }: Props
   });
   const assign = (a?: Assignment) => open({
     title: a ? 'Cập nhật phân ca' : 'Phân ca cho nhân viên',
+    alternate: a ? undefined : { label: 'Lặp theo ngày trong tuần', select: fixedSchedule },
     note: a ? personName(data.staff, a.userId) + ' · ' + dd(a.date) + ' · ' + shiftLabel(a) : undefined,
     fields: [...(a ? [] : [
       { name: 'userId', label: 'Nhân viên', options: employeeOptions(data.staff.filter(u => u.enabled)) },
@@ -179,6 +182,16 @@ function Shifts({ client, data, open, session, range, setRange, refresh }: Props
       selectDate(date);
     },
   });
+  function fixedSchedule() {
+    open({
+      title: 'Lặp theo ngày trong tuần',
+      alternate: { label: 'Phân ca một ngày', select: () => assign() },
+      custom: setBusy => <FixedSchedule client={client} today={today} startDate={date >= today ? date : today}
+        shifts={data.shifts} staff={data.staff} setBusy={setBusy} saved={day => {
+          selectDate(day); setScheduleVersion(value => value + 1); refresh();
+        }} />,
+    });
+  }
   function selectDate(value: string) {
     setDate(value);
     if (value && (value < range.from || value > range.to)) setRange({ from: value, to: value });
@@ -189,7 +202,7 @@ function Shifts({ client, data, open, session, range, setRange, refresh }: Props
   });
   return <>
     <PageTitle title="Ca làm việc" subtitle="Thiết lập mẫu ca và phân lịch cho nhân viên."><button className="button primary" onClick={() => assign()}><CalendarDays size={17} /> Phân ca</button></PageTitle>
-    <RotationSettings client={client} staff={data.staff} shifts={data.shifts} today={today} done={refresh} />
+    <RotationSettings client={client} staff={data.staff} shifts={data.shifts} today={today} done={refresh} revision={scheduleVersion} />
     <EditSection title="Mẫu ca làm việc" action={<button className="button" onClick={() => change()}><Plus size={17} /> Tạo mẫu ca</button>}>
       <Table mobileCards headers={['Tên ca', 'Bắt đầu', 'Kết thúc', 'Dung sai', 'Thao tác']} rows={data.shifts.map(s => ({
         key: s.id, cells: [<b>{s.name}</b>, s.start, s.end + (s.end < s.start ? ' · hôm sau' : ''), s.graceMinutes + ' phút',

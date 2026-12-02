@@ -1,4 +1,4 @@
-import type { Assignment, RotationPhase, RotationPreview, ShiftRotation } from '../types';
+import type { Assignment, RotationPhase, RotationPreview, ScheduleConfig, ShiftRotation } from '../types';
 import { assignmentFor, dayOffset, overlapsAssignment, workDate } from './attendance';
 
 export const rotationHorizon = 30;
@@ -9,13 +9,18 @@ const weekday = (date: string) => new Date(date).getUTCDay();
 const phases = ['A', 'B'] as const;
 
 export function overlappingRotationPhase({ config, userId, shifts }: ShiftRotation) {
-  if (!config.enabled) return undefined;
+  if (!config.enabled || config.mode === 'fixed') return undefined;
   return phases.find(phase => {
     const [first, second] = phase === 'A' ? config.a : config.b;
     return overlapsAssignment(assignmentFor(shifts[first], userId, config.startDate, 1),
       assignmentFor(shifts[second], userId, config.startDate, 2));
   });
 }
+
+export const scheduleShiftIds = (config: ScheduleConfig) =>
+  config.mode === 'fixed' ? [config.shiftId] : [...new Set([...config.a, ...config.b])];
+export const scheduleActiveOn = (config: ScheduleConfig, date: string) =>
+  config.enabled && (!config.endDate || config.endDate >= date);
 
 function workdaysBefore(start: string, end: string, weeklyOff: Set<number>, daysOff: Set<string>) {
   const days = Math.max(0, (Date.parse(end) - Date.parse(start)) / dayMs);
@@ -36,22 +41,24 @@ export function planRotation(rotation: ShiftRotation, now: string, assignments: 
   const through = dayOffset(today, rotationHorizon);
   const weeklyOff = new Set(config.weekdaysOff);
   const daysOff = new Set(config.daysOff);
-  const weekly = config.cadence === 'week';
+  const fixed = config.mode === 'fixed';
+  const weekly = !fixed && config.cadence === 'week';
   const startWeek = Date.parse(dayOffset(config.startDate, -((weekday(config.startDate) + 6) % 7)));
-  let workdays = weekly ? 0 : workdaysBefore(config.startDate, today, weeklyOff, daysOff);
-  const otherPhase = config.first === 'A' ? 'B' : 'A';
+  let workdays = fixed || weekly ? 0 : workdaysBefore(config.startDate, today, weeklyOff, daysOff);
   const days = Array.from({ length: rotationHorizon + 1 }, (_, offset) => {
     const date = dayOffset(today, offset);
     const current = assignments.filter(assignment => assignment.date === date);
     const inRange = date >= config.startDate && (!config.endDate || date <= config.endDate);
+    const working = config.enabled && inRange && !weeklyOff.has(weekday(date)) && !daysOff.has(date);
     let phase: RotationPhase | null = null;
-    if (config.enabled && inRange && !weeklyOff.has(weekday(date)) && !daysOff.has(date)) {
+    if (!fixed && working) {
       const turn = weekly ? Math.floor((Date.parse(date) - startWeek) / (7 * dayMs)) : workdays++;
-      phase = turn % 2 === 0 ? config.first : otherPhase;
+      phase = turn % 2 === 0 ? config.first : config.first === 'A' ? 'B' : 'A';
     }
-    const expected = (phase === 'A' ? config.a : phase === 'B' ? config.b : []).map((id, index) =>
-      ({ ...assignmentFor(shifts[id], userId, date, index + 1), rotationId: userId }));
-    const relevant = Boolean(phase) || current.some(row => row.rotationId === userId);
+    const planned = fixed ? (working ? [[config.shiftId, config.slot] as const] : [])
+      : (phase === 'A' ? config.a : phase === 'B' ? config.b : []).map((id, index) => [id, index + 1] as const);
+    const expected = planned.map(([id, slot]) => ({ ...assignmentFor(shifts[id], userId, date, slot), rotationId: userId }));
+    const relevant = expected.length > 0 || current.some(row => row.rotationId === userId);
     const issue = protectedDates.get(date)
       ?? (current.some(row => row.rotationId !== userId) ? manualRotationIssue : undefined)
       ?? (current.some(row => row.startsAt <= now) || expected.some(row => row.startsAt <= now) ? lockedRotationIssue : undefined);

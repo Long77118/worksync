@@ -26,7 +26,7 @@ import type { Assignment, Attendance, AttendanceRequest } from '../../../package
 import { adjustmentBaseVersion, requestedTimesFit } from '../../../packages/shared/attendance';
 import {
   action, adjustmentForm, adminAdjustmentForm, assertionFinish, assignmentForm, attendanceDeleteForm, dateRange, decisionForm, employeeForm, employeePasswordReset, employeeUpdate, enrollFinish,
-  enrollOptions, id, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, reason, rescheduleForm, rotationConfig, rotationSaveForm, settingsForm, shiftForm,
+  enrollOptions, id, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, reason, rescheduleForm, rotationSaveForm, scheduleConfig, settingsForm, shiftForm,
 } from '../../../packages/validation';
 import { z } from 'zod';
 
@@ -252,7 +252,7 @@ export function createApp(deps: Dependencies = { database, authenticate }) {
   app.put('/v1/admin/shifts/:id', async c => c.json(await saveShift(c.var.db, c.var.actor, await body(c, shiftForm), param(c))));
   app.delete('/v1/admin/shifts/:id', async c => c.json(await removeShift(c.var.db, c.var.actor, param(c))));
   app.get('/v1/admin/rotations/:id', async c => c.json(await getRotation(c.var.db, param(c))));
-  app.post('/v1/admin/rotations/:id/preview', async c => c.json(await previewRotation(c.var.db, param(c), await body(c, rotationConfig))));
+  app.post('/v1/admin/rotations/:id/preview', async c => c.json(await previewRotation(c.var.db, param(c), await body(c, scheduleConfig))));
   app.put('/v1/admin/rotations/:id', async c => {
     const input = await body(c, rotationSaveForm);
     return c.json(await saveRotation(c.var.db, c.var.actor, param(c), input.config, input.expectedRevision));

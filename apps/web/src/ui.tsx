@@ -81,10 +81,18 @@ export function Fields({ fields }: { fields: Field[] }) {
     </>}
   </label>)}</>;
 }
-type ModalBase = { title: string; note?: string; fields: Field[]; submit?: string; success?: string; danger?: boolean; preview?(data: FormData): ReactNode };
+type ModalBase = {
+  title: string; success?: string; alternate?: { label: string; select(): void };
+};
+type ModalForm = {
+  note?: string; fields: Field[]; submit?: string; danger?: boolean; preview?(data: FormData): ReactNode;
+};
 export type ModalContent = ModalBase & (
-  | { run(data: FormData): Promise<void>; prepare?: never }
-  | { prepare(data: FormData): Promise<() => Promise<unknown>>; run?: never; verifyLabel: string; verifyNote: string }
+  | { custom(setBusy: (busy: boolean) => void): ReactNode; prepare?: never }
+  | (ModalForm & (
+    | { run(data: FormData): Promise<void>; prepare?: never }
+    | { prepare(data: FormData): Promise<() => Promise<unknown>>; run?: never; verifyLabel: string; verifyNote: string }
+  ))
 );
 export function Modal({ content, close, done }: { content: ModalContent; close: () => void; done: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -93,13 +101,14 @@ export function Modal({ content, close, done }: { content: ModalContent; close: 
   const [error, setError] = useState('');
   const [verify, setVerify] = useState<(() => Promise<unknown>)>();
   const [previewData, setPreviewData] = useState<FormData>();
+  const danger = !('custom' in content) && content.danger;
   useEffect(() => {
     const modal = dialog.current;
     if (!modal) return;
     const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (!modal.open) modal.showModal();
-    const first = content.danger ? modal.querySelector<HTMLElement>('.modal-actions button') :
-      modal.querySelector<HTMLElement>('form input, form select, form textarea');
+    const first = danger ? modal.querySelector<HTMLElement>('.modal-actions button') :
+      modal.querySelector<HTMLElement>('form input, form select, form textarea, [data-modal-focus]');
     first?.focus();
     if (formRef.current) setPreviewData(new FormData(formRef.current));
     return () => {
@@ -108,10 +117,10 @@ export function Modal({ content, close, done }: { content: ModalContent; close: 
         if (!document.querySelector('dialog[open]')) (trigger?.isConnected ? trigger : document.getElementById('main'))?.focus();
       });
     };
-  }, [content.danger]);
+  }, [danger]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || 'custom' in content) return;
     setBusy(true); setError('');
     try {
       if (verify) {
@@ -130,6 +139,8 @@ export function Modal({ content, close, done }: { content: ModalContent; close: 
   return <dialog className="modal" ref={dialog} aria-labelledby="modal-title"
     onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
     <div className="modal-header"><h2 id="modal-title">{content.title}</h2><button className="icon-button" type="button" aria-label="Đóng" onClick={close} disabled={busy}><X size={19} /></button></div>
+    {content.alternate && <div className="modal-note"><button className="link-button" type="button" disabled={busy} onClick={content.alternate.select}>{content.alternate.label}</button></div>}
+    {'custom' in content ? content.custom(setBusy) : <>
     {(verify && content.prepare ? content.verifyNote : content.note) && <p className="modal-note">{verify && content.prepare ? content.verifyNote : content.note}</p>}
     <form ref={formRef} onSubmit={submit} onChange={event => { if (content.preview) setPreviewData(new FormData(event.currentTarget)); }}>
       <div hidden={Boolean(verify)}><Fields fields={content.fields} /></div>
@@ -137,7 +148,7 @@ export function Modal({ content, close, done }: { content: ModalContent; close: 
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="modal-actions"><button className="button" type="button" onClick={close} disabled={busy}>Hủy</button>
         <button className={'button ' + (content.danger ? 'danger' : 'primary')} disabled={busy}>{busy && <LoaderCircle className="spin" size={16} />}{verify && content.prepare ? content.verifyLabel : content.submit ?? 'Lưu thay đổi'}</button></div>
-    </form>
+    </form></>}
   </dialog>;
 }
 export function Toast({ message, close, danger = false }: { message: string; close: () => void; danger?: boolean }) {

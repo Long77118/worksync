@@ -195,10 +195,11 @@ svg { flex-shrink:0; }
 .rotation-settings { padding:16px; }
 .rotation-settings summary { cursor:pointer; font-weight:700; }
 .rotation-settings > p, .rotation-preview > p, .rotation-confirmation-hint { font-size:13px; color:var(--muted); }
-.rotation-settings fieldset { border:0; padding:0; margin:0; min-inline-size:0; }
+.rotation-settings fieldset, .fixed-schedule fieldset { border:0; padding:0; margin:0; min-inline-size:0; }
 .rotation-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 160px),1fr)); gap:8px 12px; }
 .rotation-weekdays { display:flex; flex-wrap:wrap; gap:0 14px; }
 .rotation-weekdays legend { font-size:12px; font-weight:600; margin-bottom:8px; }
+.fixed-schedule .rotation-weekdays { margin:10px 0 14px; }
 .rotation-off { display:flex; flex-wrap:wrap; align-items:end; gap:8px; margin-bottom:12px; }
 .rotation-off .field { margin:0; }
 .rotation-off-list { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
