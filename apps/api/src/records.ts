@@ -7,6 +7,7 @@ import { leaveApproved, leavePath, type LeaveStatus } from './approved-leave';
 
 export const settingsPath = 'workplaces/main';
 export const defaultSettings: Settings = { workplaceName: 'WorkSync', address: '' };
+export const flexibleBreakEnabled = async (db: Reader) => Boolean((await db.get<Settings>(settingsPath))?.flexibleBreakEnabled);
 export function audit(tx: Transaction, actor: string, action: string, target: string, detail = '', at = iso()) {
   const id = crypto.randomUUID();
   const row: Audit = { id, actor, action, target, at, detail };

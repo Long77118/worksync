@@ -4,9 +4,9 @@ import type {
 } from '../../../packages/types';
 import { employeeAuthEmail } from '../../../packages/shared/accounts';
 import { replacementNetworkCidr } from '../../../packages/shared/network';
-import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentSlots, calculate, dayOffset, instant, matchesAttendanceTimes, monthDates, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
+import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentSlots, calculate, dayOffset, flexSlot, instant, matchesAttendanceTimes, monthDates, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
 import type { adminAdjustmentForm, assignmentForm, attendanceDeleteForm, decisionForm, employeeForm, employeeUpdate, networkForm, networkIpUpdate, rescheduleForm, shiftForm } from '../../../packages/validation';
-import { audit, currentActor, dated, datedWork, defaultSettings, requireSeparateWorkedTime, settingsPath } from './records';
+import { audit, currentActor, dated, datedWork, defaultSettings, flexibleBreakEnabled, requireSeparateWorkedTime, settingsPath } from './records';
 import { changeAccount, createAccount, lookupAccount, type Actor } from './identity';
 import { deviceRequestPath, deviceView, retire } from './device';
 import { matchNetwork, NETWORK_PATH, networkPolicy, normalizeCidr } from './network';
@@ -342,6 +342,7 @@ export function saveShift(db: Database, actor: Actor, input: z.infer<typeof shif
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
     if (existingId) must(await tx.get<Shift>(shiftPath(id)), 'Không tìm thấy mẫu ca.');
+    if (input.flex && !await flexibleBreakEnabled(tx)) throw conflict('Hãy bật phân ca linh hoạt trong Cài đặt.');
     const row = { ...input, id };
     tx.set(shiftPath(id), row, !existingId);
     audit(tx, actor.user.id, 'shift.saved', id, input.name);
@@ -370,7 +371,11 @@ export function assignShift(db: Database, actor: Actor, input: z.infer<typeof as
       tx.get<AttendanceRequest>(requestPath(key)),
     ]);
     if (user?.role !== 'employee' || !user.enabled) throw conflict('Chỉ phân ca cho nhân viên đang hoạt động.');
-    const assignment = assignmentFor(must(shift), input.userId, input.date, input.slot);
+    const template = must(shift);
+    const requiredSlot = flexSlot(template);
+    if (requiredSlot && input.slot !== requiredSlot) throw conflict('Mẫu ca này chỉ dùng cho ca ' + requiredSlot + '.');
+    if (requiredSlot && !await flexibleBreakEnabled(tx)) throw conflict('Phân ca linh hoạt đang tạm tắt.');
+    const assignment = assignmentFor(template, input.userId, input.date, input.slot);
     if (row) throw conflict('Ca đã có bản ghi chấm công.');
     const existing = schedule.find(other => other?.id === key);
     if (existing && input.createOnly) throw conflict('Thứ tự ca này đã có lịch. Chọn ca khác hoặc sửa lịch đã phân.');
@@ -388,6 +393,7 @@ export function rescheduleAssignment(db: Database, actor: Actor, key: string, in
     const source = must(await tx.get<Assignment>(assignmentPath(key)), 'Không tìm thấy ca đã phân.');
     if (!adjustmentIsCurrent(input.expected, source, null)) throw conflict('Ca đã thay đổi. Hãy tải lại rồi thao tác lại.');
     if (input.date === source.date) throw conflict('Hãy chọn ngày khác với ngày đang phân ca.');
+    if (source.flex && !await flexibleBreakEnabled(tx)) throw conflict('Phân ca linh hoạt đang tạm tắt.');
     await requireWorkingDay(tx, source.userId, input.date);
     const destinationKeys = assignmentSlots.map(slot => assignmentKey(source.userId, input.date, slot));
     const [user, schedule, times, requests] = await Promise.all([
@@ -494,12 +500,17 @@ export function reviewAdjustment(db: Database, actor: Actor, id: string, input: 
     return result;
   });
 }
-export function saveSettings(db: Database, actor: Actor, settings: Settings) {
+export function saveSettings(db: Database, actor: Actor, settings: Partial<Settings>) {
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
-    tx.set(settingsPath, settings);
+    const prior = await tx.get<Settings>(settingsPath);
+    const updated = { ...(prior ?? defaultSettings), ...settings };
+    tx.set(settingsPath, updated);
     audit(tx, actor.user.id, 'settings.updated', 'main');
-    return settings;
+    if (settings.flexibleBreakEnabled !== undefined && settings.flexibleBreakEnabled !== Boolean(prior?.flexibleBreakEnabled)) {
+      audit(tx, actor.user.id, settings.flexibleBreakEnabled ? 'shift.flex_enabled' : 'shift.flex_paused', 'main');
+    }
+    return updated;
   });
 }
 

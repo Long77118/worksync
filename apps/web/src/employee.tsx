@@ -9,13 +9,13 @@ import '@fontsource/nunito/vietnamese-800.css';
 import './employee.css';
 import type { Assignment, Attendance, AttendanceRequest, EmployeeHome, LeaveRequest, Session } from '../../../packages/types';
 import { employeePasswordMin, passwordMax } from '../../../packages/shared/accounts';
-import { checkInOpens, dayOffset, duration, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
+import { checkInOpens, dayOffset, duration, flexibleBreakWarning, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
 import { errorText, type Client, UIError } from './client';
 import { adjustmentFields, adjustmentInput } from './adjustment-form';
 import { CompletedWorkNotification, NotificationControls } from './notifications';
 import { attendanceView, employeeShiftStatus } from './attendance-view';
 import { Status, statusFor } from './overview';
-import { asText, Avatar, Badge, dd, Empty, hm, Loading, longDate, Mascot, type ModalContent, Notice, PageTitle, queryDays, shiftLabel, Table } from './ui';
+import { asText, Avatar, Badge, dd, Empty, flexWindowLabel, hm, Loading, longDate, Mascot, type ModalContent, Notice, PageTitle, queryDays, shiftLabel, Table } from './ui';
 
 interface Props {
   page: string; client: Client; session: Session; home: EmployeeHome | null; online: boolean;
@@ -34,6 +34,8 @@ function useServerClock(server: string) {
   return time;
 }
 function shiftHours(shift: Assignment) {
+  if (shift.flex?.action === 'out') return 'Vào ' + hm(shift.startsAt) + ' · ' + flexWindowLabel(shift);
+  if (shift.flex) return flexWindowLabel(shift) + ' · Ra ' + hm(shift.endsAt);
   return hm(shift.startsAt) + ' – ' + hm(shift.endsAt) + (workDate(shift.startsAt) !== workDate(shift.endsAt) ? ' hôm sau' : '');
 }
 
@@ -97,12 +99,13 @@ export function ShiftList({ shifts, today, ready, onAdjust }: {
   onAdjust(shift: Assignment, row?: Attendance): void;
 }) {
   if (!shifts.length) return <Empty>Lịch hôm nay đang trống.</Empty>;
-  return <ul className="employee-shifts" aria-label="Các ca hôm nay">{shifts.map(({ shift, row, status, opens }, index) => (
+  return <ul className="employee-shifts" aria-label="Các ca hôm nay">{shifts.map(({ shift, row, longBreak, status, opens }, index) => (
     <li key={shift.id} data-color={index % 3}>
       <span className="employee-shift-number" aria-label={'Ca ' + (shift.slot ?? index + 1)}>{shift.slot ?? index + 1}</span>
       <div className="employee-shift-info"><strong>{shift.name}</strong>
         <p>{shiftHours(shift)}{shift.date !== today ? ' · Ngày công ' + dd(shift.date) : ''}</p>
         {row?.checkIn && <p>Vào {hm(row.checkIn)}{row.checkOut && ' · Ra ' + hm(row.checkOut)}</p>}
+        {longBreak && <p className="employee-shift-warning">{flexibleBreakWarning}</p>}
         {status === 'missing-out' && <p className="employee-shift-warning">Bạn chưa chấm ra ca</p>}
         {(status === 'missing-in' || status === 'missing-out') && <button className="link-button" type="button" onClick={() => onAdjust(shift, row)}>Gửi điều chỉnh</button>}
       </div>
@@ -165,9 +168,10 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
       setBusy(false);
     }
   }
-  const headline = action ? shift?.name : next ? (between ? 'Nghỉ giữa hai ca' : 'Sắp tới ca của bạn')
+  const waitingToLeave = !action && current?.status === 'working' && shift?.flex?.action === 'out';
+  const headline = action || waitingToLeave ? shift?.name : next ? (between ? 'Nghỉ giữa hai ca' : 'Sắp tới ca của bạn')
     : missing.length ? 'Ca cần kiểm tra' : shifts.length ? 'Đã xong các ca hôm nay' : 'Hôm nay bạn không có ca';
-  const detail = action && shift ? shiftHours(shift) : next
+  const detail = (action || waitingToLeave) && shift ? shiftHours(shift) : next
     ? 'Mở chấm công lúc ' + hm(next.opens) + ' (còn ' + Math.max(1, Math.ceil((checkInOpens(next.shift) - Date.parse(now)) / MINUTE)) + ' phút).'
     : missing.length ? 'Kiểm tra lượt chấm còn thiếu trong lịch hôm nay.' : undefined;
   return <>

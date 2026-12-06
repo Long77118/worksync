@@ -1,4 +1,4 @@
-import { assignmentKey, monthDates, recordStatus, workDate } from '../../../packages/shared/attendance';
+import { assignmentKey, flexibleBreakAfter, flexibleBreakWarning, monthDates, recordStatus, workDate } from '../../../packages/shared/attendance';
 import type { MonthlyTimesheet } from '../../../packages/types';
 
 export interface TimesheetScope { team: string; employeeId: string }
@@ -36,7 +36,10 @@ export function reconcileMonth(data: MonthlyTimesheet, scope: TimesheetScope) {
     const onLeave = approved.has(assignmentKey(source.userId, source.date));
     if (onLeave && !record && !request) return [];
     const status = shift ? recordStatus(record, shift, data.generatedAt) : undefined;
-    const flagged = !shift || onLeave || Boolean(request) || status === 'missing-in' || status === 'missing-out' || status === 'working';
+    const preceding = assignmentKey(source.userId, source.date);
+    const rest = shift && flexibleBreakAfter(shift, assignments.get(preceding), record, records.get(preceding));
+    const flagged = !shift || onLeave || Boolean(request) || Boolean(rest?.exceeded)
+      || status === 'missing-in' || status === 'missing-out' || status === 'working';
     return [{
       id, userId: source.userId, date: source.date, slot: shift?.slot ?? (shift ? 1 : undefined),
       kind: 'shift' as const, planned: Boolean(shift), complete: Boolean(record?.checkIn && record.checkOut),
@@ -45,7 +48,9 @@ export function reconcileMonth(data: MonthlyTimesheet, scope: TimesheetScope) {
       checkIn: record?.checkIn, checkOut: record?.checkOut ?? undefined,
       worked: record?.checkOut ? record.workedMinutes : undefined, late: record?.lateMinutes,
       early: record?.checkOut ? record.earlyMinutes : undefined, overtime: record?.checkOut ? record.overtimeMinutes : undefined,
-      status: (status ? statusLabels[status] : 'Thiếu lịch phân ca') + (onLeave ? ' · Trùng nghỉ đã duyệt' : ''),
+      status: (status ? statusLabels[status] : 'Thiếu lịch phân ca') + (onLeave ? ' · Trùng nghỉ đã duyệt' : '')
+        + (rest?.exceeded ? ' · ' + flexibleBreakWarning : ''),
+      breakMinutes: rest?.minutes,
       adjustment: request ? 'Chờ điều chỉnh' : record?.adjusted ? 'Đã điều chỉnh' : '',
       flagged,
     }];
@@ -53,7 +58,7 @@ export function reconcileMonth(data: MonthlyTimesheet, scope: TimesheetScope) {
   const leaveRows = [...approved.entries()].map(([id, row]) => ({
     ...row, id, kind: 'leave' as const, planned: false, complete: false, name: '', status: 'Nghỉ đã duyệt', adjustment: '', flagged: false,
     slot: undefined, startsAt: undefined, endsAt: undefined, checkIn: undefined, checkOut: undefined,
-    worked: undefined, late: undefined, early: undefined, overtime: undefined,
+    worked: undefined, late: undefined, early: undefined, overtime: undefined, breakMinutes: undefined,
   }));
   const rows = [...detail, ...leaveRows].sort((a, b) => a.date.localeCompare(b.date)
     || (staff.get(a.userId)?.name ?? '').localeCompare(staff.get(b.userId)?.name ?? '', 'vi')

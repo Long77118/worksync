@@ -73,6 +73,7 @@ export function chooseNotification(
   return { template, recent: [...recent.filter(row => row.content !== content), { content, at: now }].slice(-150) };
 }
 export function reminderStillApplies(rule: ReminderRule, shift: Assignment, row: Attendance | null, now: string) {
+  if (shift.flex?.action === 'in' && rule.field === 'startsAt' || shift.flex?.action === 'out' && rule.field === 'endsAt') return false;
   if (rule.group === 'before-in') return now < shift.startsAt && !row?.checkIn;
   if (rule.group === 'missed-in') return now < shift.endsAt && !row?.checkIn;
   if (rule.group === 'before-out') return now < shift.endsAt && Boolean(row?.checkIn && !row.checkOut);

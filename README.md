@@ -26,6 +26,15 @@ Xem [chuyển dữ liệu staging sang D1](docs/staging.md#chuyển-staging-sang
 3. Khởi tạo quản trị viên bằng `npm run admin:init -- PROJECT_ID ADMIN_EMAIL "Tên quản trị viên"`.
 4. Sau khi triển khai, đăng nhập bằng quản trị viên, thêm mạng đầu tiên, tạo ca, tạo nhân viên và phân ca. Nhân viên đăng ký passkey, sau đó quản trị viên duyệt thiết bị.
 
+## Phân ca linh hoạt quanh giờ nghỉ
+
+1. Trong **Cài đặt → Phân ca linh hoạt**, chọn **Bật**. Tính năng mặc định tạm dừng.
+2. Trong **Ca làm việc**, tạo mẫu **Ra ca đầu (ca 1)**, ví dụ ca 06:00–11:00 với khung ra 10:30–11:30, và mẫu **Vào ca giữa (ca 2)**, ví dụ ca 13:00–16:00 với khung vào 12:30–13:30. Hai khung và các ca cùng ngày phải tách nhau.
+3. Phân hai mẫu vào ca 1 và ca 2 cho nhân viên thử nghiệm. Lịch lặp yêu cầu cả hai mẫu cùng một ngày hoặc cùng một lượt A/B. Mốc giờ cuối của khung được tính hết phút hiển thị.
+4. Bảng công tháng cộng giờ của từng ca, hiển thị thời gian nghỉ ở dòng ca 2 và đánh dấu khi nghỉ quá 120 phút. Nếu ca 1 thiếu giờ ra, thời gian nghỉ để trống. Các mốc linh hoạt không dùng thông báo nhắc theo giờ mẫu. Mốc vào ca 1 và ra ca 2 vẫn có nhắc như ca thường.
+
+Nếu cần dừng thử nghiệm, chọn **Tạm dừng** trong **Cài đặt → Phân ca linh hoạt**. WorkSync ngừng phân mới và ngừng bổ sung lịch lặp có mẫu linh hoạt. Ca đã phân vẫn theo khung đã công bố và giờ chấm công đã ghi tiếp tục dùng để đối soát. Hãy xử lý các ca linh hoạt còn mở hoặc đã lên lịch trước khi quay về phiên bản phần mềm cũ vì phiên bản đó chỉ hiểu giờ cố định.
+
 ## Thông báo nhắc chấm công
 
 WorkSync gửi **Web Push** đã mã hóa bằng VAPID từ Cloudflare Worker đến endpoint mà trình duyệt cấp, kể cả endpoint do FCM vận hành. Dự án Firebase dùng Authentication và Firestore hiện có. Bạn có thể bỏ qua bước bật Firebase Cloud Messaging API, Firebase Messaging SDK và tạo service account riêng cho FCM. [Web Push và VAPID](https://github.com/block65/webcrypto-web-push/tree/master/packages/web-push)

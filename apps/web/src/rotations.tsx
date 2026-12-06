@@ -3,7 +3,7 @@ import type { CheckedRotationPreview, RotationConfig, RotationPreview, Shift, Sh
 import { dayOffset } from '../../../packages/shared/attendance';
 import { scheduleActiveOn } from '../../../packages/shared/rotations';
 import { errorText, type Client, UIError } from './client';
-import { asText, dd, Fields, hm, Loading, Notice, Table } from './ui';
+import { asText, dd, Fields, flexWindowLabel, hm, Loading, Notice, shiftTemplateLabel, Table } from './ui';
 
 const weekdays = ['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
 const changeLabels = { add: 'Thêm', update: 'Đổi', remove: 'Gỡ', keep: 'Giữ', skip: 'Bỏ qua' };
@@ -14,7 +14,9 @@ export function ScheduleChanges({ day }: { day: RotationPreview['days'][number] 
   return <span className="stack-cell">{day.changes.map(change =>
     <span key={change.shift.id}>
       <strong>{changeLabels[change.action]} ca {change.shift.slot ?? 1}</strong> · {shiftHours(change.shift)}
+      {change.shift.flex && <small>{flexWindowLabel(change.shift)}</small>}
       {change.previous && <small>Trước đó {shiftHours(change.previous)}</small>}
+      {change.previous?.flex && <small>{flexWindowLabel(change.previous)}</small>}
       {change.reason && <small className="attention">{change.reason}</small>}
     </span>)}</span>;
 }
@@ -41,7 +43,7 @@ function Configuration({ client, employeeId, today, shifts, initial, done }: Con
   const [error, setError] = useState('');
   const config = initial?.config.mode !== 'fixed' ? initial?.config : undefined;
   const available = [...new Map([...Object.values(config ? initial?.shifts ?? {} : {}), ...shifts].map(shift => [shift.id, shift])).values()];
-  const options = available.map(shift => ({ value: shift.id, label: shift.name + ' (' + shift.start + '–' + shift.end + ')' }));
+  const options = available.map(shift => ({ value: shift.id, label: shiftTemplateLabel(shift) }));
   function invalidate() { setPreview(undefined); setSaved(false); setError(''); }
   async function showPreview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

@@ -1,9 +1,9 @@
 import type { Assignment, Attendance, AttendanceRequest, ScheduleConfig, Shift, ShiftRotation, User } from '../../../packages/types';
-import { assignmentKey, assignmentSlots, dayOffset, workDate } from '../../../packages/shared/attendance';
-import { checkedRotationPreview, legacyRotationIssue, lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon, scheduleActiveOn, scheduleShiftIds, slotOverrideKey } from '../../../packages/shared/rotations';
+import { assignmentKey, assignmentSlots, assignmentStartsAt, dayOffset, workDate } from '../../../packages/shared/attendance';
+import { checkedRotationPreview, legacyRotationIssue, lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon, scheduleActiveOn, scheduleShiftIds, slotOverrideKey, usesFlexibleBreak, validFlexibleBreakSchedule } from '../../../packages/shared/rotations';
 import { AppError, conflict, iso, must } from './http';
 import type { Actor } from './identity';
-import { audit, currentActor } from './records';
+import { audit, currentActor, flexibleBreakEnabled } from './records';
 import type { Database, Reader, Transaction } from './store';
 import { approvedLeaveDates } from './approved-leave';
 
@@ -43,6 +43,10 @@ async function rotationFor(db: Reader, uid: string, config: ScheduleConfig, exis
   }
   const normalized = config.mode === 'fixed' ? config : { ...config, cadence: config.cadence ?? (prior?.mode !== 'fixed' ? prior?.cadence : undefined) ?? 'workday' };
   const rotation = { userId: uid, config: normalized, shifts, revision: crypto.randomUUID(), nextRunOn: nextRun(config, today) };
+  if (config.enabled && usesFlexibleBreak(rotation)) {
+    if (!await flexibleBreakEnabled(db)) throw conflict('Phân ca linh hoạt đang tạm tắt.');
+    if (!validFlexibleBreakSchedule(rotation)) throw conflict('Hãy xếp mẫu ra linh hoạt ở ca 1 và mẫu vào linh hoạt ở ca 2 trong cùng lịch.');
+  }
   const conflictDay = overlappingRotationPhase(rotation);
   if (conflictDay) throw conflict('Các ca trong lịch ' + conflictDay + ' bị trùng giờ.');
   return rotation;
@@ -97,7 +101,7 @@ export async function applyApprovedLeave(tx: Transaction, uid: string, date: str
     tx.getMany<AttendanceRequest>(keys.map(id => 'attendanceRequests/' + id)),
     getRotation(tx, uid),
   ]);
-  if (attendance.some(Boolean) || assigned.some(row => row && row.startsAt <= now)) {
+  if (attendance.some(Boolean) || assigned.some(row => row && assignmentStartsAt(row) <= now)) {
     throw conflict('Ngày xin nghỉ có ca đã bắt đầu hoặc có giờ chấm công.');
   }
   const removed = new Set(assigned.flatMap(row => row ? [row.id] : []));
@@ -105,6 +109,7 @@ export async function applyApprovedLeave(tx: Transaction, uid: string, date: str
     throw conflict('Hãy xử lý yêu cầu điều chỉnh của ca trước khi duyệt nghỉ.');
   }
   const plan = rotation?.config.enabled && date <= dayOffset(workDate(now), rotationHorizon)
+    && (!usesFlexibleBreak(rotation) || await flexibleBreakEnabled(tx))
     ? await calendar(tx, rotation, now, date, removed) : null;
   for (const id of removed) tx.delete(assignmentPath(id));
   if (plan) applyPlan(tx, plan);
@@ -148,7 +153,7 @@ export async function runRotations(db: Database, now = iso(), sequential = false
     if (!current?.nextRunOn || current.nextRunOn > today) return;
     const user = await tx.get<User>('users/' + userId);
     const active = user?.role === 'employee' && user.enabled && !user.deletedAt && !user.deletionRequestedAt;
-    if (active) {
+    if (active && (!usesFlexibleBreak(current) || await flexibleBreakEnabled(tx))) {
       const plan = await calendar(tx, current, now);
       applyPlan(tx, plan);
       if (plan.save.length || plan.remove.length) {

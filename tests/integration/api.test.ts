@@ -1280,6 +1280,87 @@ describe('Chấm công nhiều ca', () => {
     expect(await punchAt('in', '07:05', tomorrow)).toMatchObject({ id: assignmentKey(employee.id, tomorrow), date: tomorrow });
   });
 });
+describe('Phân ca theo khung linh hoạt', () => {
+  const first: Shift = { id: 'flex-first', name: 'Ca đầu', start: '06:00', end: '11:00', graceMinutes: 5,
+    flex: { action: 'out', from: '10:30', to: '11:30' } };
+  const second: Shift = { id: 'flex-second', name: 'Ca giữa', start: '13:00', end: '16:00', graceMinutes: 0,
+    flex: { action: 'in', from: '12:30', to: '13:30' } };
+  const middleKey = assignmentKey(employee.id, day, 2);
+  const toggle = (value: boolean) => api('/admin/settings', { as: 'adm', method: 'PUT', data: { flexibleBreakEnabled: value } });
+  function saveTemplate(template: Shift) {
+    const { id, ...data } = template;
+    return api('/admin/shifts/' + id, { as: 'adm', method: 'PUT', data });
+  }
+  const assign = (shift: Shift, slot: number) =>
+    api('/admin/assignments', { as: 'adm', data: { userId: employee.id, date: day, shiftId: shift.id, slot } });
+  const clock = (time: string) => vi.setSystemTime(new Date(instant(day, time)));
+  async function punchAt(action: Action, time: string) {
+    clock(time);
+    const response = await finish(await makeChallenge(action));
+    expect(response.status).toBe(200);
+    return (await response.json() as { record: Attendance }).record;
+  }
+  async function assignPair() {
+    expect((await toggle(true)).status).toBe(200);
+    expect((await assign(first, 1)).status).toBe(201);
+    expect((await assign(second, 2)).status).toBe(201);
+  }
+  beforeEach(() => {
+    for (const template of [first, second]) db.data.set('shifts/' + template.id, template);
+  });
+
+  it('bật chủ động, từ chối khung chồng nhau và vẫn ghi đủ bốn lượt sau khi tạm dừng', async () => {
+    expect((await saveTemplate(first)).status).toBe(409);
+    expect((await assign(second, 2)).status).toBe(409);
+    await assignPair();
+    expect((await assign(second, 3)).status).toBe(409);
+    const overlapping: Shift = { ...first, flex: { action: 'out', from: '10:30', to: '12:30' } };
+    expect((await saveTemplate(overlapping)).status).toBe(200);
+    expect((await assign(overlapping, 1)).status).toBe(409);
+    expect(await punchAt('in', '05:55')).toMatchObject({ id: assignment.id });
+    clock('10:29');
+    expect((await api('/employee/punch/options', { data: { action: 'out' } })).status).toBe(409);
+    expect((await toggle(false)).status).toBe(200);
+    expect(await punchAt('out', '10:50')).toMatchObject({ id: assignment.id, workedMinutes: 290, earlyMinutes: 0 });
+    clock('12:29');
+    expect((await api('/employee/punch/options', { data: { action: 'in' } })).status).toBe(409);
+    expect(await punchAt('in', '12:55')).toMatchObject({ id: middleKey, lateMinutes: 0 });
+    expect(await punchAt('out', '16:00')).toMatchObject({ id: middleKey, workedMinutes: 185 });
+    expect(await db.query('attendance')).toHaveLength(2);
+    expect((await assign(second, 2)).status).toBe(409);
+  });
+
+  it('chấm ca giữa khi ca đầu thiếu giờ ra và không cho ghi đè bằng challenge cũ', async () => {
+    await assignPair();
+    await punchAt('in', '06:00');
+    clock('11:30');
+    const old = await makeChallenge('out');
+    clock('11:31');
+    expect((await finish(old)).status).toBe(409);
+    expect(await punchAt('in', '12:30')).toMatchObject({ id: middleKey });
+    expect(await db.get('attendance/' + assignment.id)).toMatchObject({ missingOut: true, checkOut: null });
+  });
+
+  it('tạm dừng bổ sung lịch lặp và tiếp tục tạo cả hai ca khi bật lại', async () => {
+    await toggle(true);
+    const start = dayOffset(day, 1);
+    const draft: FixedScheduleConfig = { mode: 'fixed', slots: [{ slot: 1, shiftId: first.id }, { slot: 2, shiftId: second.id }],
+      startDate: start, endDate: null, enabled: true, weekdaysOff: [], daysOff: [] };
+    const path = '/admin/rotations/emp';
+    expect((await api(path + '/preview', { as: 'adm', data: { ...draft, slots: [{ slot: 1, shiftId: first.id }] } })).status).toBe(409);
+    expect((await confirmSchedule(path, draft, null)).status).toBe(200);
+    const at = (offset: number, slot: number) => 'shiftAssignments/' + assignmentKey(employee.id, dayOffset(day, offset), slot);
+    expect(await db.get(at(30, 2))).toMatchObject({ flex: { action: 'in' } });
+    await toggle(false);
+    await runRotations(db, instant(start, '01:00'));
+    expect(await db.get(at(31, 1))).toBeNull();
+    expect(await db.get(at(30, 2))).toMatchObject({ flex: { action: 'in' } });
+    await toggle(true);
+    await runRotations(db, instant(dayOffset(day, 2), '01:00'));
+    expect(await db.get(at(31, 1))).toMatchObject({ flex: { action: 'out' } });
+    expect(await db.get(at(31, 2))).toMatchObject({ flex: { action: 'in' } });
+  });
+});
 describe('Chấm công và đổi thiết bị', () => {
   const nextFingerprint = 'changed-browser-123';
   const reverifyOptions = (opts: RequestOptions = {}) => api('/device/reverify/options', {

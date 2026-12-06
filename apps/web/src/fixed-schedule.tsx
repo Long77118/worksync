@@ -4,7 +4,7 @@ import { assignmentSlots } from '../../../packages/shared/attendance';
 import { fixedScheduleSlots, scheduleActiveOn } from '../../../packages/shared/rotations';
 import { errorText, type Client, UIError } from './client';
 import { ScheduleChanges, ScheduleDaySummary } from './rotations';
-import { asText, dd, Fields, Loading, Notice, Table } from './ui';
+import { asText, dd, Fields, Loading, Notice, shiftTemplateLabel, Table } from './ui';
 
 const weekdays = [
   [1, 'Thứ Hai'], [2, 'Thứ Ba'], [3, 'Thứ Tư'], [4, 'Thứ Năm'], [5, 'Thứ Sáu'], [6, 'Thứ Bảy'], [0, 'Chủ nhật'],
@@ -35,7 +35,7 @@ function ScheduleForm({ client, employeeId, initial, startDate, shifts, setBusy,
     const savedShift = initial?.shifts[slot.shiftId];
     if (savedShift && !available.has(savedShift.id)) available.set(savedShift.id, savedShift);
   }
-  const options = [...available.values()].map(shift => ({ value: shift.id, label: shift.name + ' (' + shift.start + '–' + shift.end + ')' }));
+  const options = [...available.values()].map(shift => ({ value: shift.id, label: shiftTemplateLabel(shift) }));
 
   function invalidate() {
     setPreview(undefined); setApplied(false); setError('');

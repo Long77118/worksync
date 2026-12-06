@@ -24,14 +24,17 @@ export interface NetworkPageData {
 export interface NetworkIpPreview {
   network: Network; cidr: string;
 }
+export interface FlexWindow { action: Action; from: string; to: string }
 export interface Shift {
   id: string; name: string; start: string; end: string; graceMinutes: number;
+  flex?: FlexWindow;
 }
 export interface Assignment {
   id: string; userId: string; shiftId: string; date: string; name: string;
   slot?: number; // Assignments stored before slot support are slot 1.
   startsAt: string; endsAt: string; graceMinutes: number;
   rotationId?: string;
+  flex?: FlexWindow;
 }
 export type RotationPhase = 'A' | 'B';
 interface SchedulePeriod {
@@ -70,6 +73,7 @@ export interface Attendance {
   workedMinutes: number; lateMinutes: number; earlyMinutes: number; overtimeMinutes: number;
   adjusted?: boolean;
   missingOut?: boolean;
+  flex?: FlexWindow;
 }
 export interface DeviceRequest {
   id: string; deviceId: string; userId: string; reason: string; createdAt: string; status: Decision;
@@ -87,7 +91,7 @@ export interface LeaveRequest {
 export interface Audit {
   id: string; actor: string; action: string; target: string; at: string; detail: string;
 }
-export interface Settings { workplaceName: string; address: string }
+export interface Settings { workplaceName: string; address: string; flexibleBreakEnabled?: boolean }
 export interface Session {
   user: User; now: string; device: DeviceView | null; deviceAccess: boolean;
   hasApprovedDevice: boolean; hasPendingDevice: boolean;

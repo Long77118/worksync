@@ -1,11 +1,12 @@
 import type { Assignment, FixedScheduleConfig, RotationChange, RotationPhase, RotationPreview, ScheduleConfig, ShiftRotation } from '../types';
-import { assignmentFor, assignmentKey, assignmentSlots, dayOffset, overlapsAssignment, workDate } from './attendance';
+import { assignmentFor, assignmentKey, assignmentSlots, assignmentStartsAt, dayOffset, flexSlot, overlapsAssignment, workDate } from './attendance';
 
 export const rotationHorizon = 30;
 export const manualRotationIssue = 'Ca đã phân tay, chỉnh tay hoặc gỡ tay.';
 export const legacyRotationIssue = 'Ngày có ngoại lệ cũ cần giữ nguyên.';
 export const lockedRotationIssue = 'Ca đã bắt đầu, đã chấm công hoặc đang chờ điều chỉnh.';
 const overlapIssue = 'Khung giờ bị trùng trong ngày hoặc với ca qua đêm ở ngày liền kề.';
+const incompleteFlexIssue = 'Giữ lịch hiện tại vì không thể phân đủ hai ca linh hoạt trong ngày.';
 const dayMs = 86_400_000;
 const weekday = (date: string) => new Date(date).getUTCDay();
 const phases = ['A', 'B'] as const;
@@ -29,6 +30,18 @@ export function fixedScheduleSlots(config: FixedScheduleConfig) {
 
 export const scheduleShiftIds = (config: ScheduleConfig) =>
   [...new Set(config.mode === 'fixed' ? fixedScheduleSlots(config).map(row => row.shiftId) : [...config.a, ...config.b])];
+export const usesFlexibleBreak = ({ config, shifts }: ShiftRotation) => scheduleShiftIds(config).some(id => shifts[id]?.flex);
+export function validFlexibleBreakSchedule({ config, shifts }: ShiftRotation) {
+  const groups = config.mode === 'fixed' ? [fixedScheduleSlots(config)]
+    : [config.a, config.b].map(group => group.map((shiftId, index) => ({ shiftId, slot: index + 1 })));
+  return groups.every(group => {
+    const required = group.flatMap(({ shiftId, slot }) => {
+      const position = flexSlot(shifts[shiftId]);
+      return position ? [{ position, slot }] : [];
+    });
+    return !required.length || required.length === 2 && required.every(({ position, slot }) => position === slot);
+  });
+}
 export const scheduleActiveOn = (config: ScheduleConfig, date: string) =>
   config.enabled && (!config.endDate || config.endDate >= date);
 
@@ -98,9 +111,10 @@ export function planRotation(
       if (!current && !expected) continue;
       const reason = constraints.dates.get(date) ?? constraints.slots.get(key)
         ?? (current && current.rotationId !== userId ? manualRotationIssue : undefined)
-        ?? (current && current.startsAt <= now || expected && expected.startsAt <= now ? lockedRotationIssue : undefined);
+        ?? (current && assignmentStartsAt(current) <= now || expected && assignmentStartsAt(expected) <= now ? lockedRotationIssue : undefined);
       const same = current && expected && current.shiftId === expected.shiftId && current.name === expected.name
-        && current.startsAt === expected.startsAt && current.endsAt === expected.endsAt && current.graceMinutes === expected.graceMinutes;
+        && current.startsAt === expected.startsAt && current.endsAt === expected.endsAt && current.graceMinutes === expected.graceMinutes
+        && current.flex?.action === expected.flex?.action && current.flex?.from === expected.flex?.from && current.flex?.to === expected.flex?.to;
       slots.push({ current, expected, reason, action: reason || same ? 'keep' : !expected ? 'remove' : current ? 'update' : 'add' });
     }
     const note = approvedLeave.has(date) ? 'Nghỉ phép đã duyệt'
@@ -116,8 +130,15 @@ export function planRotation(
     const resulting = [...neighbors, ...slots.flatMap(slot => resultingShift(slot) ?? [])];
     const conflicts = slots.filter(slot => (slot.action === 'add' || slot.action === 'update')
       && resulting.some(other => overlapsAssignment(slot.expected!, other)));
-    if (!conflicts.length) break;
     for (const slot of conflicts) { slot.action = 'keep'; slot.reason = overlapIssue; }
+    // Add or update flexible shifts together if an existing override permits both sides of the break.
+    const incomplete = days.flatMap(day => {
+      const flexible = day.slots.filter(slot => slot.expected?.flex);
+      if (flexible.length !== 2 || flexible.every(slot => resultingShift(slot)?.flex?.action === slot.expected?.flex?.action)) return [];
+      return flexible.filter(slot => slot.action === 'add' || slot.action === 'update');
+    });
+    for (const slot of incomplete) { slot.action = 'keep'; slot.reason = incompleteFlexIssue; }
+    if (!conflicts.length && !incomplete.length) break;
   }
   const save = slots.flatMap(slot => slot.action === 'add' || slot.action === 'update' ? [slot.expected!] : []);
   const remove = slots.flatMap(slot => slot.action === 'remove' ? [slot.current!.id] : []);

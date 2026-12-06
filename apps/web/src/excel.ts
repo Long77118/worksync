@@ -126,13 +126,13 @@ export function monthlyWorkbook(report: ReconciledMonth) {
   const detail: Sheet = {
     name: 'Chi tiết đối soát', metadata, frozenColumns: 2,
     labels: ['Ngày công', 'Mã nhân viên', 'Họ tên', 'Nhóm', 'Mã ca', 'Thứ tự ca', 'Ca làm', 'Bắt đầu lịch (VN)', 'Kết thúc lịch (VN)',
-      'Giờ vào (VN)', 'Giờ ra (VN)', 'Phút làm', 'Phút đi trễ', 'Phút về sớm', 'Phút sau giờ ca', 'Trạng thái', 'Điều chỉnh', 'Cần xử lý'],
-    widths: [15, 32, 27, 23, 41, 12, 23, 24, 24, 22, 22, 13, 15, 16, 17, 32, 21, 14],
+      'Giờ vào (VN)', 'Giờ ra (VN)', 'Phút làm', 'Phút đi trễ', 'Phút về sớm', 'Phút sau giờ ca', 'Trạng thái', 'Điều chỉnh', 'Cần xử lý', 'Phút nghỉ giữa ca'],
+    widths: [15, 32, 27, 23, 41, 12, 23, 24, 24, 22, 22, 13, 15, 16, 17, 38, 21, 14, 21],
     rows: report.rows.map(row => {
       const person = report.staff.get(row.userId);
       return [dateCell(row.date), row.userId, person?.name, person?.team, row.kind === 'shift' ? row.id : undefined, row.slot, row.name,
         timeCell(row.startsAt), timeCell(row.endsAt), timeCell(row.checkIn), timeCell(row.checkOut),
-        row.worked, row.late, row.early, row.overtime, row.status, row.adjustment, row.flagged ? 'Có' : ''];
+        row.worked, row.late, row.early, row.overtime, row.status, row.adjustment, row.flagged ? 'Có' : '', row.breakMinutes];
     }),
   };
   return packageSheets([summary, detail]);

@@ -1,13 +1,13 @@
 import {
-  adjustmentBaseVersion, adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, calculate, chooseAction, dayOffset, instant, matchesAttendanceTimes, missedCheckouts, overlapsAssignment,
+  adjustmentBaseVersion, adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentStartsAt, calculate, chooseAction, dayOffset, flexSlot, instant, matchesAttendanceTimes, missedCheckouts, overlapsAssignment,
   monthDates, recordsWithMissingOut, requestedTimesFit, workedOverlap, workDate, workDates,
 } from '../../../packages/shared/attendance';
 import { canonicalCidr, matchNetwork, replacementNetworkCidr } from '../../../packages/shared/network';
-import { checkedRotationPreview, legacyRotationIssue, lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon, scheduleActiveOn, scheduleShiftIds, slotOverrideKey } from '../../../packages/shared/rotations';
+import { checkedRotationPreview, legacyRotationIssue, lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon, scheduleActiveOn, scheduleShiftIds, slotOverrideKey, usesFlexibleBreak, validFlexibleBreakSchedule } from '../../../packages/shared/rotations';
 import type {
-  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, LeaveRequest, MonthlyTimesheet, Network, NetworkPageData, Role, ScheduleConfig, Session, Settings, Shift, ShiftRotation, User,
+  AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, LeaveRequest, MonthlyTimesheet, Network, NetworkPageData, Role, ScheduleConfig, Session, Shift, ShiftRotation, User,
 } from '../../../packages/types';
-import { adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, rescheduleForm, rotationSaveForm, scheduleConfig } from '../../../packages/validation';
+import { adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, rescheduleForm, rotationSaveForm, scheduleConfig, settingsForm, shiftForm } from '../../../packages/validation';
 import type { Call, Client } from './client';
 import { UIError } from './client';
 import { demoNotifications } from './notification-demo';
@@ -173,6 +173,10 @@ export function demoClient(): Client {
     }));
     const normalized = config.mode === 'fixed' ? config : { ...config, cadence: config.cadence ?? (prior?.mode !== 'fixed' ? prior?.cadence : undefined) ?? 'workday' };
     const rotation = { revision: createId(), userId: uid, config: normalized, shifts };
+    if (config.enabled && usesFlexibleBreak(rotation)) {
+      if (!data.settings.flexibleBreakEnabled) throw new UIError('Phân ca linh hoạt đang tạm tắt.');
+      if (!validFlexibleBreakSchedule(rotation)) throw new UIError('Hãy xếp mẫu ra linh hoạt ở ca 1 và mẫu vào linh hoạt ở ca 2 trong cùng lịch.');
+    }
     const conflictDay = overlappingRotationPhase(rotation);
     if (conflictDay) throw new UIError('Các ca trong lịch ' + conflictDay + ' bị trùng giờ.');
     return { rotation, plan: calendar(rotation) };
@@ -342,7 +346,7 @@ export function demoClient(): Client {
         if (!data.staff.some(person => person.id === row.userId && person.enabled)) throw new UIError('Tài khoản nhân viên hiện không hoạt động.');
         const onDay = (item: { userId: string; date: string }) => item.userId === row.userId && item.date === row.date;
         const assigned = data.assignments.filter(onDay);
-        if (data.attendance.some(onDay) || assigned.some(shift => shift.startsAt <= at)) {
+        if (data.attendance.some(onDay) || assigned.some(shift => assignmentStartsAt(shift) <= at)) {
           throw new UIError('Ngày xin nghỉ có ca đã bắt đầu hoặc có giờ chấm công.');
         }
         const removed = assigned.map(shift => shift.id);
@@ -351,6 +355,7 @@ export function demoClient(): Client {
         }
         const rotation = data.rotations?.[row.userId];
         const plan = rotation?.config.enabled && row.date <= dayOffset(workDate(at), rotationHorizon)
+          && (!usesFlexibleBreak(rotation) || data.settings.flexibleBreakEnabled)
           ? calendar(rotation, row.date, new Set(removed)) : null;
         applyCalendar(plan, removed);
       }
@@ -466,8 +471,10 @@ export function demoClient(): Client {
         addAudit('shift.deleted', existing.id, existing.name);
         return { ok: true } as T;
       }
-      const row = { ...input, id: id ?? createId() } as unknown as Shift;
-      if (row.start === row.end) throw new UIError('Giờ vào và ra ca phải khác nhau.');
+      const parsed = shiftForm.safeParse(input);
+      if (!parsed.success) throw new UIError(parsed.error.issues[0].message);
+      const row: Shift = { ...parsed.data, id: id ?? createId() };
+      if (row.flex && !data.settings.flexibleBreakEnabled) throw new UIError('Hãy bật phân ca linh hoạt trong Cài đặt.');
       data.shifts = [...data.shifts.filter(x => x.id !== row.id), row];
     } else if (collection === 'assignments') {
       if (method === 'POST' && operation === 'reschedule') {
@@ -478,6 +485,7 @@ export function demoClient(): Client {
         if (!adjustmentIsCurrent(parsed.data.expected, source, null)) throw new UIError('Ca đã thay đổi. Hãy tải lại rồi thao tác lại.');
         const { date } = parsed.data;
         if (date === source.date) throw new UIError('Hãy chọn ngày khác với ngày đang phân ca.');
+        if (source.flex && !data.settings.flexibleBreakEnabled) throw new UIError('Phân ca linh hoạt đang tạm tắt.');
         requireWorkingDay(source.userId, date);
         const staff = data.staff.find(row => row.id === source.userId);
         if (staff?.role !== 'employee' || !staff.enabled) throw new UIError('Chỉ đổi ngày ca cho nhân viên đang hoạt động.');
@@ -511,6 +519,9 @@ export function demoClient(): Client {
         if (staff?.role !== 'employee' || !staff.enabled) throw new UIError('Chỉ phân ca cho nhân viên đang hoạt động.');
         const shift = data.shifts.find(x => x.id === shiftId);
         if (!shift) throw new UIError('Cần chọn ca làm việc.');
+        const requiredSlot = flexSlot(shift);
+        if (requiredSlot && slot !== requiredSlot) throw new UIError('Mẫu ca này chỉ dùng cho ca ' + requiredSlot + '.');
+        if (requiredSlot && !data.settings.flexibleBreakEnabled) throw new UIError('Phân ca linh hoạt đang tạm tắt.');
         const row = assignmentFor(shift, userId, date, slot);
         if (data.attendance.some(x => x.id === row.id)) throw new UIError('Ca đã có bản ghi chấm công.');
         const existing = data.assignments.find(other => other.id === row.id);
@@ -552,7 +563,11 @@ export function demoClient(): Client {
       request.status = input.approve ? 'approved' : 'rejected';
       request.decisionReason = String(input.reason);
       request.decidedAt = now();
-    } else if (collection === 'settings') data.settings = input as unknown as Settings;
+    } else if (collection === 'settings') {
+      const parsed = settingsForm.safeParse(input);
+      if (!parsed.success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
+      data.settings = { ...data.settings, ...parsed.data };
+    }
     else throw new UIError('Không tìm thấy chức năng trong bản demo.');
     addAudit(collection + '.updated', id ?? collection, typeof input.reason === 'string' ? input.reason : '');
     return { ok: true } as T;

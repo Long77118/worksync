@@ -41,8 +41,16 @@ export const assertionFinish = z.object({
     response: z.object({ clientDataJSON: encoded, authenticatorData: encoded, signature: encoded, userHandle: encoded.optional() }),
   }),
 }).strict();
-export const shiftForm = z.object({ name: text(), start: time, end: time, graceMinutes: z.number().int().min(0).max(120) })
-  .strict().refine(row => row.start !== row.end);
+export const shiftForm = z.object({
+  name: text(), start: time, end: time, graceMinutes: z.number().int().min(0).max(120),
+  flex: z.object({ action, from: time, to: time }).strict().optional(),
+}).strict().refine(row => {
+  if (!row.flex) return row.start !== row.end;
+  const { action, from, to } = row.flex;
+  return from < to && (action === 'out'
+    ? row.start < from && from <= row.end && row.end <= to
+    : from <= row.start && row.start <= to && to < row.end);
+}, 'Khung linh hoạt phải cùng ngày, chứa giờ theo lịch và chừa thời gian làm việc.');
 export const assignmentForm = z.object({
   userId: id, date, shiftId: id, slot: z.number().int().min(1).max(3).default(1), createOnly: z.boolean().optional(),
 }).strict();
@@ -86,6 +94,9 @@ export const attendanceDeleteForm = z.object({ reason, expected: attendanceTimes
 export const decisionForm = z.object({ approve: z.boolean(), reason }).strict();
 export const leaveForm = z.object({ date, reason }).strict();
 export const leaveDecisionForm = decisionForm.extend({ expectedCreatedAt: z.iso.datetime({ precision: 3 }) }).strict();
-export const settingsForm = z.object({ workplaceName: text(), address: z.string().trim().max(240) }).strict();
+export const settingsForm = z.union([
+  z.object({ workplaceName: text(), address: z.string().trim().max(240) }).strict(),
+  z.object({ flexibleBreakEnabled: z.boolean() }).strict(),
+]);
 export const dateRange = z.object({ from: date, to: date }).refine(q => q.from <= q.to && Date.parse(q.to) - Date.parse(q.from) <= 100 * 86400000);
 

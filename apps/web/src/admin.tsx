@@ -4,7 +4,7 @@ import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit as AuditRow, DeviceRequest, DeviceView, LeaveRequest, PasswordResetResult, Session, Shift, User,
 } from '../../../packages/types';
 import { employeePasswordMin, normalizePhone, passwordMax } from '../../../packages/shared/accounts';
-import { adjustmentBaseVersion, assignmentSlots, dayOffset, duration, monthDates, workDate } from '../../../packages/shared/attendance';
+import { adjustmentBaseVersion, assignmentKey, assignmentSlots, dayOffset, duration, flexibleBreakAfter, flexibleBreakWarning, monthDates, workDate } from '../../../packages/shared/attendance';
 import { actionButton, deleteButton, EditSection, editButton, textField } from './admin-controls';
 import { adjustmentFields, adjustmentInput, asDateTime, reasonField } from './adjustment-form';
 import type { Client } from './client';
@@ -14,7 +14,7 @@ import { MonthlyTimesheetExport } from './monthly-timesheet';
 import { AdminNotifications } from './notifications';
 import { RotationSettings } from './rotations';
 import { auditLabel, Overview, Person, personName, Status, statusFor, statusLabel } from './overview';
-import { asText, Badge, dd, hm, type ModalContent, Notice, PageTitle, queryDays, shiftLabel, Table } from './ui';
+import { asText, Badge, dd, flexWindowLabel, hm, type ModalContent, Notice, PageTitle, queryDays, shiftLabel, shiftTemplateLabel, Table } from './ui';
 
 interface Props {
   page: string; client: Client; data: AdminSnapshot; session: Session; navigate(page: string): void;
@@ -150,11 +150,27 @@ function Shifts({ client, data, open, session, range, setRange, refresh }: Props
     title: shift ? 'Sửa mẫu ca' : 'Tạo mẫu ca',
     fields: [textField('name', 'Tên ca', shift?.name), { name: 'start', label: 'Giờ bắt đầu', type: 'time', value: shift?.start ?? '08:00' },
       { name: 'end', label: 'Giờ kết thúc', type: 'time', value: shift?.end ?? '17:00' },
-      { name: 'grace', label: 'Dung sai đi trễ (phút)', type: 'number', value: shift?.graceMinutes ?? 5 }],
-    note: 'Giờ kết thúc sớm hơn giờ bắt đầu sẽ được tính sang ngày hôm sau.',
-    run: async form => { await client.call('/admin/shifts' + (shift ? '/' + shift.id : ''), shift ? 'PUT' : 'POST', {
-      name: asText(form, 'name'), start: asText(form, 'start'), end: asText(form, 'end'), graceMinutes: Number(asText(form, 'grace')),
-    }); },
+      { name: 'grace', label: 'Dung sai đi trễ (phút)', type: 'number', value: shift?.graceMinutes ?? 5 },
+      ...(data.settings.flexibleBreakEnabled || shift?.flex ? [
+        { name: 'flexAction', label: 'Khung linh hoạt', required: false, value: shift?.flex?.action, emptyOption: 'Giờ cố định', options: [
+          { value: 'out', label: 'Ra ca đầu (ca 1)' }, { value: 'in', label: 'Vào ca giữa (ca 2)' },
+        ] },
+        { name: 'flexFrom', label: 'Khung linh hoạt từ', type: 'time', required: false, value: shift?.flex?.from },
+        { name: 'flexTo', label: 'Khung linh hoạt đến', type: 'time', required: false, value: shift?.flex?.to },
+      ] : [])],
+    note: data.settings.flexibleBreakEnabled || shift?.flex
+      ? 'Khung linh hoạt phải cùng ngày và chứa giờ theo lịch. Dùng hai mẫu ca để phân ra ca 1 và vào ca 2.'
+      : 'Giờ kết thúc sớm hơn giờ bắt đầu sẽ được tính sang ngày hôm sau.',
+    run: async form => {
+      const action = asText(form, 'flexAction');
+      const from = asText(form, 'flexFrom');
+      const to = asText(form, 'flexTo');
+      if (action && (!from || !to)) throw new UIError('Hãy nhập giờ đầu và giờ cuối của khung linh hoạt.');
+      await client.call('/admin/shifts' + (shift ? '/' + shift.id : ''), shift ? 'PUT' : 'POST', {
+        name: asText(form, 'name'), start: asText(form, 'start'), end: asText(form, 'end'), graceMinutes: Number(asText(form, 'grace')),
+        ...(action && { flex: { action, from, to } }),
+      });
+    },
   });
   const removeTemplate = (shift: Shift) => open({
     title: 'Xóa mẫu ca', submit: 'Xóa mẫu ca', danger: true, fields: [],
@@ -170,7 +186,7 @@ function Shifts({ client, data, open, session, range, setRange, refresh }: Props
       { name: 'date', label: 'Ngày bắt đầu ca', type: 'date', value: date },
       { name: 'slot', label: 'Thứ tự ca', value: 1, options: assignmentSlots.map(slot => ({ value: String(slot), label: 'Ca ' + slot })) },
     ]),
-      { name: 'shiftId', label: 'Mẫu ca', options: data.shifts.map(s => ({ label: s.name + ' (' + s.start + '–' + s.end + ')', value: s.id })), value: a?.shiftId }],
+      { name: 'shiftId', label: 'Mẫu ca', options: data.shifts.map(s => ({ label: shiftTemplateLabel(s), value: s.id })), value: a?.shiftId }],
     preview: form => <AssignmentPreview client={client} userId={a?.userId ?? employeeId(form)} date={a?.date ?? asText(form, 'date')}
       range={range} assignments={data.assignments} template={data.shifts.find(shift => shift.id === asText(form, 'shiftId'))}
       slot={a?.slot ?? Number(asText(form, 'slot'))} />,
@@ -214,7 +230,7 @@ function Shifts({ client, data, open, session, range, setRange, refresh }: Props
     </EditSection>
     <EditSection title="Lịch đã phân" action={<input type="date" aria-label="Ngày làm việc" value={date} onChange={event => selectDate(event.target.value)} />}>
       <Table mobileCards headers={['Nhân viên', 'Ca làm việc', 'Bắt đầu', 'Kết thúc', 'Thao tác']} rows={data.assignments.filter(a => a.date === date).map(a => ({
-        key: a.id, cells: [personName(data.staff, a.userId), shiftLabel(a), hm(a.startsAt), hm(a.endsAt),
+        key: a.id, cells: [personName(data.staff, a.userId), <div className="stack-cell"><b>{shiftLabel(a)}</b>{a.flex && <small>{flexWindowLabel(a)}</small>}</div>, hm(a.startsAt), hm(a.endsAt),
           <div className="inline-actions">{editButton('Sửa ca', () => assign(a))}
             <button className="icon-button" aria-label="Gỡ ca" title="Gỡ ca" onClick={() => remove(a)}><X size={16} /></button></div>],
       }))} empty="Chưa có ca trong ngày đang chọn." />
@@ -232,11 +248,15 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
   const worksheet = page === 'timesheet';
   const index = new Map(data.attendance.map(r => [r.assignmentId, r]));
   function filteredRows(snapshot: AdminSnapshot, records: ReadonlyMap<string, Attendance>, now: string) {
+    const byShift = new Map(snapshot.assignments.map(shift => [shift.id, shift]));
     return snapshot.assignments.map(shift => {
       const row = records.get(shift.id);
-      return { shift, row, code: statusFor(shift, row, now) };
-    }).filter(({ shift, row, code }) => shift.date >= range.from && shift.date <= range.to && (!person || shift.userId === person)
-    && (!status || code === status || (status === 'closed' && row?.checkOut) || (status === 'working' && code === 'late' && !row?.checkOut))
+      const preceding = assignmentKey(shift.userId, shift.date);
+      const longBreak = flexibleBreakAfter(shift, byShift.get(preceding), row, records.get(preceding))?.exceeded;
+      return { shift, row, longBreak, code: statusFor(shift, row, now) };
+    }).filter(({ shift, row, code, longBreak }) => shift.date >= range.from && shift.date <= range.to && (!person || shift.userId === person)
+    && (!status || code === status || (status === 'closed' && row?.checkOut) || (status === 'working' && code === 'late' && !row?.checkOut)
+      || (status === 'long-break' && longBreak))
     && (!month || shift.date.startsWith(month)) && (!day || shift.date === day))
     .sort((a, b) => b.shift.date.localeCompare(a.shift.date)
       || personName(snapshot.staff, a.shift.userId).localeCompare(personName(snapshot.staff, b.shift.userId), 'vi')
@@ -317,7 +337,9 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
       ]);
       const selected = filteredRows(fresh, new Map(fresh.attendance.map(row => [row.assignmentId, row])), current.now);
       if (!selected.length) throw new UIError('Không còn ca phù hợp với bộ lọc để xuất.');
-      const file = workbook(timesheetRows(selected.map(({ shift, code }) => ({ shift, status: statusLabel[code][1] })),
+      const file = workbook(timesheetRows(selected.map(({ shift, code, longBreak }) => ({
+        shift, status: statusLabel[code][1] + (longBreak ? ' · ' + flexibleBreakWarning : ''),
+      })),
         fresh.attendance, uid => fresh.staff.find(user => user.id === uid)?.name ?? uid));
       saveWorkbook(file, 'WorkSync-BangCong-Loc-' + range.from + '_' + range.to + '.xlsx');
       notify('Đã xuất ' + selected.length + ' ca trong phạm vi đã lọc.');
@@ -337,7 +359,8 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
       <select aria-label="Lọc theo nhân viên" value={person} onChange={e => { setPerson(e.target.value); setPageNumber(1); }}><option value="">Tất cả nhân viên</option>
         {data.staff.map(u => <option value={u.id} key={u.id}>{u.name}</option>)}</select>
       <select aria-label="Lọc theo trạng thái" value={status} onChange={e => { setStatus(e.target.value); setPageNumber(1); }}><option value="">Mọi trạng thái</option>
-        {Object.entries(statusLabel).map(([value, [, label]]) => <option value={value} key={value}>{label}</option>)}</select>
+        {Object.entries(statusLabel).map(([value, [, label]]) => <option value={value} key={value}>{label}</option>)}
+        <option value="long-break">{flexibleBreakWarning}</option></select>
       {day || month || person || status ? <button className="button button-sm" onClick={() => {
         setDay(''); setMonth(''); setPerson(''); setStatus('');
         setPageNumber(1);
@@ -347,11 +370,11 @@ function AttendancePage({ page, data, session, range, setRange, open, client, no
     <div className="admin-result-summary" aria-live="polite"><strong>{loading ? 'Đang tải bảng công…' : rows.length + ' ca'}</strong>
       <span>{scopeLabel}{worksheet && !loading && rows.length > 0 ? ' · Excel gồm tất cả ca trong bộ lọc' : ''}</span></div>
     <Table mobileCards headers={['Nhân viên', 'Ngày', 'Ca làm', 'Giờ vào', 'Giờ ra', 'Số giờ', 'Trạng thái', 'Thao tác']}
-      rows={shown.map(({ shift, row, code }, i) => ({
+      rows={shown.map(({ shift, row, code, longBreak }, i) => ({
         key: shift.id, cells: [<Person user={data.staff.find(u => u.id === shift.userId)} fallback={shift.userId} index={i} />,
           dd(shift.date), shiftLabel(shift), hm(row?.checkIn), hm(row?.checkOut),
           row?.checkOut ? <div className="stack-cell"><b>{duration(row.workedMinutes)}</b>{row.earlyMinutes > 0 && <small>Về sớm {row.earlyMinutes}p</small>}{row.overtimeMinutes > 0 && <small>Tăng ca {row.overtimeMinutes}p</small>}</div> : '—',
-          <Status code={code} />, <div className="inline-actions attendance-actions">
+          <div className="stack-cell"><Status code={code} />{longBreak && <Badge tone="amber">{flexibleBreakWarning}</Badge>}</div>, <div className="inline-actions attendance-actions">
             <button className="button button-sm" disabled={loading} onClick={() => adjust(shift, row)}><Pencil size={14} />
               {worksheet ? 'Điều chỉnh' : row ? 'Sửa giờ' : 'Ghi giờ'}</button>
             {row && <button className="button button-sm" disabled={loading} onClick={() => remove(shift, row)}><Trash2 size={14} /> Xóa bản ghi</button>}
@@ -460,6 +483,14 @@ function SettingsPage({ data, open, client }: Props) {
       run: async form => { await client.call('/admin/settings', 'PUT', { workplaceName: asText(form, 'name'), address: asText(form, 'address') }); },
     }))}><dl className="details"><dt>Tên nơi làm việc</dt><dd>{data.settings.workplaceName}</dd><dt>Địa chỉ</dt><dd>{data.settings.address || 'Chưa đặt'}</dd>
       <dt>Múi giờ bảng công</dt><dd>Asia/Ho_Chi_Minh (UTC+07:00)</dd></dl></EditSection>
+    <EditSection title="Phân ca linh hoạt" action={editButton('Đổi trạng thái phân ca linh hoạt', () => open({
+      title: data.settings.flexibleBreakEnabled ? 'Tạm dừng phân ca linh hoạt' : 'Bật phân ca linh hoạt',
+      note: data.settings.flexibleBreakEnabled
+        ? 'Dừng phân thêm ca linh hoạt và tạm ngưng bổ sung từ lịch lặp. Nhân viên vẫn chấm công theo các ca đã phân.'
+        : 'Cho phép tạo mẫu ra ca đầu và vào ca giữa theo khung giờ. Các lịch đã phân tiếp tục theo cấu hình đã lưu.',
+      fields: [], submit: data.settings.flexibleBreakEnabled ? 'Tạm dừng' : 'Bật',
+      run: async () => { await client.call('/admin/settings', 'PUT', { flexibleBreakEnabled: !data.settings.flexibleBreakEnabled }); },
+    }))}><p>{data.settings.flexibleBreakEnabled ? 'Đang bật' : 'Đang tạm dừng'}</p></EditSection>
     <Notice>WorkSync dùng tín hiệu trình duyệt để hỗ trợ xác minh thiết bị. Tín hiệu được băm và xóa sau 90 ngày không chấm công.</Notice>
   </>;
 }

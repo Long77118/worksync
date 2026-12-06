@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assignmentFor, assignmentKey, calculate, chooseAction, instant, recordStatus, requestedTimesFit, workDate, workDates } from '../../packages/shared/attendance';
+import { assignmentFor, assignmentKey, calculate, chooseAction, flexibleBreakAfter, flexibleBreakWarning, instant, recordStatus, requestedTimesFit, workDate, workDates } from '../../packages/shared/attendance';
 import { assignmentForm } from '../../packages/validation';
 import { matchNetwork, normalizeCidr, sourceIp } from '../../apps/api/src/network';
 import type { Env } from '../../apps/api/src/models';
@@ -179,5 +179,28 @@ it('tổng hợp tháng từ chi tiết và giữ ngày giờ ca đêm qua thán
   expect(detail).toContain('Đã điều chỉnh');
   const time = (cell: string) => Number(detail.match(new RegExp('r="' + cell + '" s="3"><v>([0-9.]+)'))?.[1]);
   expect(Math.floor(time('K9')) - Math.floor(time('J9'))).toBe(1);
+});
+
+it('cộng riêng giờ từng ca, đánh dấu vượt 120 phút và xuất thời gian nghỉ vào Excel', () => {
+  const morning = assignmentFor({ id: 'first', name: 'Ca đầu', start: '06:00', end: '11:00', graceMinutes: 5,
+    flex: { action: 'out', from: '10:30', to: '11:30' } }, 'u1', day);
+  const middle = assignmentFor({ id: 'mid', name: 'Ca giữa', start: '13:00', end: '16:00', graceMinutes: 0,
+    flex: { action: 'in', from: '12:30', to: '13:30' } }, 'u1', day, 2);
+  const first = calculate(morning, morning.startsAt, instant(day, '10:50'));
+  const middleAt = (at: string) => calculate(middle, instant(day, at), middle.endsAt);
+  expect(flexibleBreakAfter(middle, morning, middleAt('12:50'), first)).toEqual({ minutes: 120, exceeded: false });
+  expect(flexibleBreakAfter(middle, morning, middleAt('12:51'), first)).toEqual({ minutes: 121, exceeded: true });
+  expect(flexibleBreakAfter(middle, morning, middleAt('12:51'), { ...first, checkOut: null })).toBeUndefined();
+  expect(chooseAction([middle], [], instant(day, '13:30')).action).toBe('in');
+  expect(chooseAction([middle], [], instant(day, '13:31')).action).toBeNull();
+  const report = reconcileMonth({
+    month: '2026-11', generatedAt: '2026-12-01T00:00:00.000Z',
+    staff: [], assignments: [morning, middle], records: [first, middleAt('13:20')], pendingAdjustments: [], approvedLeave: [],
+  }, { team: '', employeeId: '' });
+  expect(report.employees).toMatchObject([{ worked: 450, flagged: 1 }]);
+  expect(report.pendingRows).toMatchObject([{ id: middle.id, breakMinutes: 150, worked: 160, late: 0 }]);
+  const detail = strFromU8(unzipSync(monthlyWorkbook(report))['xl/worksheets/sheet2.xml']);
+  expect(detail).toContain(flexibleBreakWarning);
+  expect(detail).toContain('<c r="S7"><v>150</v></c>');
 });
 

@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Activity, AlertCircle, CircleCheck, LoaderCircle, X } from 'lucide-react';
 import { ZONE, dayOffset, workDate } from '../../../packages/shared/attendance';
-import type { Assignment } from '../../../packages/types';
+import type { Assignment, Shift } from '../../../packages/types';
 import { errorText } from './client';
 
 const time = new Intl.DateTimeFormat('vi-VN', { timeZone: ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const local = new Intl.DateTimeFormat('vi-VN', { timeZone: ZONE, day: '2-digit', month: '2-digit', year: 'numeric' });
 const english = new Intl.DateTimeFormat('vi-VN', { timeZone: ZONE, weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' });
 export const hm = (date?: string | null) => date ? time.format(new Date(date)) : '—';
+const flexText = (action: 'in' | 'out', from: string, to: string) => (action === 'in' ? 'Vào' : 'Ra') + ' linh hoạt ' + from + '–' + to;
+export const flexWindowLabel = (shift: Assignment) => shift.flex && flexText(shift.flex.action, hm(shift.flex.from), hm(shift.flex.to));
+export const shiftTemplateLabel = (shift: Shift) => shift.name + ' (' + shift.start + '–' + shift.end
+  + (shift.flex ? ' · ' + flexText(shift.flex.action, shift.flex.from, shift.flex.to) : '') + ')';
 export const shiftLabel = (shift: Assignment) => 'Ca ' + (shift.slot ?? 1) + ' · ' + shift.name;
 export const dd = (date?: string | null) => date ? local.format(new Date(date)) : '—';
 export const longDate = (date: string) => { const s = english.format(new Date(date)); return s.charAt(0).toUpperCase() + s.slice(1); };

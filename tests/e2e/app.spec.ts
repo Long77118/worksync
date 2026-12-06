@@ -1,6 +1,29 @@
 import { expect, test } from '@playwright/test';
 import { strFromU8, unzipSync } from 'fflate';
 
+test('quản trị: bật phân ca linh hoạt, tạo mẫu khung giờ rồi tạm dừng', async ({ page }) => {
+  await page.goto('/#settings');
+  const control = page.getByRole('button', { name: 'Đổi trạng thái phân ca linh hoạt' });
+  const dialog = page.getByRole('dialog');
+  await control.click();
+  await dialog.getByRole('button', { name: 'Bật', exact: true }).click();
+  await expect(page.getByText('Đang bật', { exact: true })).toBeVisible();
+  await page.goto('/#shifts');
+  await page.getByRole('button', { name: 'Tạo mẫu ca' }).click();
+  await dialog.getByLabel('Tên ca').fill('Ca sáng linh hoạt');
+  await dialog.getByLabel('Giờ bắt đầu').fill('06:00');
+  await dialog.getByLabel('Giờ kết thúc').fill('11:00');
+  await dialog.getByRole('combobox', { name: 'Khung linh hoạt', exact: true }).selectOption('out');
+  await dialog.getByLabel('Khung linh hoạt từ').fill('10:30');
+  await dialog.getByLabel('Khung linh hoạt đến').fill('11:30');
+  await dialog.getByRole('button', { name: 'Lưu thay đổi' }).click();
+  await expect(page.getByRole('row', { name: /Ca sáng linh hoạt/ })).toBeVisible();
+  await page.goto('/#settings');
+  await control.click();
+  await dialog.getByRole('button', { name: 'Tạm dừng', exact: true }).click();
+  await expect(page.getByText('Đang tạm dừng', { exact: true })).toBeVisible();
+});
+
 test('quản trị: chỉnh lịch nhắc, xem trước, thử gửi và xóa mẫu', async ({ page }) => {
   await page.goto('/#notifications');
   await page.getByRole('button', { name: 'Chỉnh lịch nhắc' }).click();

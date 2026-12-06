@@ -1,4 +1,4 @@
-import { checkInOpens, chooseAction, recordStatus, workDate } from '../../../packages/shared/attendance';
+import { assignmentKey, checkInOpens, chooseAction, flexibleBreakAfter, recordStatus, workDate } from '../../../packages/shared/attendance';
 import type { Attendance, EmployeeHome } from '../../../packages/types';
 
 export const employeeShiftStatus = {
@@ -16,9 +16,12 @@ export function attendanceView(home: EmployeeHome, now: string) {
     || (shift.date < today && workDate(shift.endsAt) === today))
     .sort((a, b) => a.startsAt.localeCompare(b.startsAt));
   const byId = new Map(home.records.map(row => [row.assignmentId, row]));
+  const byShift = new Map(home.assignments.map(shift => [shift.id, shift]));
   const shifts = schedule.map(shift => {
     const row = byId.get(shift.id);
-    return { shift, row, status: recordStatus(row, shift, now, home.assignments), opens: new Date(checkInOpens(shift)).toISOString() };
+    const preceding = assignmentKey(shift.userId, shift.date);
+    const longBreak = flexibleBreakAfter(shift, byShift.get(preceding), row, byId.get(preceding))?.exceeded;
+    return { shift, row, longBreak, status: recordStatus(row, shift, now, home.assignments), opens: new Date(checkInOpens(shift)).toISOString() };
   });
   const current = shifts.find(item => item.shift.id === currentAssignment?.id);
   const next = shifts.find(item => item.status === 'scheduled' && item.opens > now);
