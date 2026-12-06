@@ -9,7 +9,7 @@ import '@fontsource/nunito/vietnamese-800.css';
 import './employee.css';
 import type { Assignment, Attendance, AttendanceRequest, EmployeeHome, LeaveRequest, Session } from '../../../packages/types';
 import { employeePasswordMin, passwordMax } from '../../../packages/shared/accounts';
-import { checkInOpens, dayOffset, duration, flexibleBreakWarning, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
+import { dayOffset, duration, flexibleBreakWarning, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
 import { errorText, type Client, UIError } from './client';
 import { adjustmentFields, adjustmentInput } from './adjustment-form';
 import { CompletedWorkNotification, NotificationControls } from './notifications';
@@ -109,7 +109,8 @@ export function ShiftList({ shifts, today, ready, onAdjust }: {
         {status === 'missing-out' && <p className="employee-shift-warning">Bạn chưa chấm ra ca</p>}
         {(status === 'missing-in' || status === 'missing-out') && <button className="link-button" type="button" onClick={() => onAdjust(shift, row)}>Gửi điều chỉnh</button>}
       </div>
-      <span className="employee-shift-state">{shift.id === ready ? 'Sẵn sàng vào ca' : status === 'scheduled' ? 'Mở lúc ' + hm(opens)
+      <span className="employee-shift-state">{shift.id === ready ? 'Sẵn sàng vào ca' : status === 'scheduled'
+        ? shift.flex?.action === 'in' && shift.flex.byPunch ? 'Sau ca đầu' : 'Mở lúc ' + hm(opens)
         : status === 'working' ? 'Đang làm' : status === 'closed' ? 'Đã xong' : employeeShiftStatus[status]}</span>
     </li>
   ))}</ul>;
@@ -172,7 +173,9 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
   const headline = action || waitingToLeave ? shift?.name : next ? (between ? 'Nghỉ giữa hai ca' : 'Sắp tới ca của bạn')
     : missing.length ? 'Ca cần kiểm tra' : shifts.length ? 'Đã xong các ca hôm nay' : 'Hôm nay bạn không có ca';
   const detail = (action || waitingToLeave) && shift ? shiftHours(shift) : next
-    ? 'Mở chấm công lúc ' + hm(next.opens) + ' (còn ' + Math.max(1, Math.ceil((checkInOpens(next.shift) - Date.parse(now)) / MINUTE)) + ' phút).'
+    ? next.shift.flex?.action === 'in' && next.shift.flex.byPunch
+      ? 'Ca giữa mở sau khi bạn chấm ra ca đầu. Nếu thiếu lượt ra, ca giữa mở từ giờ vào theo lịch.'
+      : 'Mở chấm công lúc ' + hm(next.opens) + ' (còn ' + Math.max(1, Math.ceil((Date.parse(next.opens) - Date.parse(now)) / MINUTE)) + ' phút).'
     : missing.length ? 'Kiểm tra lượt chấm còn thiếu trong lịch hôm nay.' : undefined;
   return <>
     <header className="employee-welcome">

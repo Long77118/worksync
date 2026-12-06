@@ -29,7 +29,7 @@ Xem [chuyển dữ liệu staging sang D1](docs/staging.md#chuyển-staging-sang
 ## Phân ca linh hoạt quanh giờ nghỉ
 
 1. Trong **Cài đặt → Phân ca linh hoạt**, chọn **Bật**. Tính năng mặc định tạm dừng.
-2. Trong **Ca làm việc**, tạo mẫu **Ra ca đầu (ca 1)**, ví dụ ca 06:00–11:00 với khung ra 10:30–11:30, và mẫu **Vào ca giữa (ca 2)**, ví dụ ca 13:00–16:00 với khung vào 12:30–13:30. Hai khung và các ca cùng ngày phải tách nhau.
+2. Trong **Ca làm việc**, tạo mẫu **Ra ca đầu (ca 1)** và mẫu **Vào ca giữa (ca 2)**. Để trống cả hai ô giờ nếu chỉ dùng mốc nghỉ 120 phút. Khi đó ca 2 mở ngay sau lượt ra ca 1. Nếu thiếu lượt ra ca 1, ca 2 mở từ giờ vào theo lịch. Bạn cũng có thể nhập đủ hai mốc cho từng khung, ví dụ khung ra 10:30–11:30 và khung vào 12:30–13:30. Các ca cùng ngày phải tách nhau.
 3. Phân hai mẫu vào ca 1 và ca 2 cho nhân viên thử nghiệm. Lịch lặp yêu cầu cả hai mẫu cùng một ngày hoặc cùng một lượt A/B. Mốc giờ cuối của khung được tính hết phút hiển thị.
 4. Bảng công tháng cộng giờ của từng ca, hiển thị thời gian nghỉ ở dòng ca 2 và đánh dấu khi nghỉ quá 120 phút. Nếu ca 1 thiếu giờ ra, thời gian nghỉ để trống. Các mốc linh hoạt không dùng thông báo nhắc theo giờ mẫu. Mốc vào ca 1 và ra ca 2 vẫn có nhắc như ca thường.
 

@@ -18,6 +18,13 @@ test('quản trị: bật phân ca linh hoạt, tạo mẫu khung giờ rồi t�
   await dialog.getByLabel('Khung linh hoạt đến').fill('11:30');
   await dialog.getByRole('button', { name: 'Lưu thay đổi' }).click();
   await expect(page.getByRole('row', { name: /Ca sáng linh hoạt/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Tạo mẫu ca' }).click();
+  await dialog.getByLabel('Tên ca').fill('Ca giữa theo giờ thực tế');
+  await dialog.getByRole('combobox', { name: 'Khung linh hoạt', exact: true }).selectOption('in');
+  await expect(dialog.getByLabel('Khung linh hoạt từ')).toHaveValue('');
+  await expect(dialog.getByLabel('Khung linh hoạt đến')).toHaveValue('');
+  await dialog.getByRole('button', { name: 'Lưu thay đổi' }).click();
+  await expect(page.getByRole('row', { name: /Ca giữa theo giờ thực tế/ })).toBeVisible();
   await page.goto('/#settings');
   await control.click();
   await dialog.getByRole('button', { name: 'Tạm dừng', exact: true }).click();

@@ -24,7 +24,7 @@ export interface NetworkPageData {
 export interface NetworkIpPreview {
   network: Network; cidr: string;
 }
-export interface FlexWindow { action: Action; from: string; to: string }
+export interface FlexWindow { action: Action; from: string; to: string; byPunch?: true }
 export interface Shift {
   id: string; name: string; start: string; end: string; graceMinutes: number;
   flex?: FlexWindow;

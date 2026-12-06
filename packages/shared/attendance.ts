@@ -30,6 +30,8 @@ export const assignmentKey = (userId: string, date: string, slot = 1) =>
 export const instant = (date: string, time: string) => new Date(date + 'T' + time + ':00+07:00').toISOString();
 const windowEnd = (time: string) => Date.parse(time) + MINUTE - 1;
 export const flexSlot = (shift: Pick<Shift, 'flex'>) => shift.flex?.action === 'out' ? 1 : shift.flex ? 2 : null;
+const openFlex = (shift: Pick<Assignment, 'flex'>, action: Action) =>
+  shift.flex?.action === action && shift.flex.byPunch === true;
 export const flexibleBreakMinutes = 120;
 export const flexibleBreakWarning = 'Nghỉ giữa ca quá 120 phút';
 export function flexibleBreakAfter(shift: Assignment, preceding: Assignment | undefined, row?: Attendance, before?: Attendance) {
@@ -44,7 +46,7 @@ export function assignmentFor(shift: Shift, userId: string, date: string, slot =
   return {
     id: assignmentKey(userId, date, slot), userId, shiftId: shift.id, date, slot, name: shift.name,
     startsAt: instant(date, shift.start), endsAt: instant(endDate, shift.end), graceMinutes: shift.graceMinutes,
-    ...(shift.flex && { flex: { action: shift.flex.action, from: instant(date, shift.flex.from), to: instant(date, shift.flex.to) } }),
+    ...(shift.flex && { flex: { ...shift.flex, from: instant(date, shift.flex.from), to: instant(date, shift.flex.to) } }),
   };
 }
 export function assignmentOnDate(source: Assignment, date: string, occupied: ReadonlySet<string>): Assignment | null {
@@ -62,8 +64,9 @@ export function assignmentOnDate(source: Assignment, date: string, occupied: Rea
   };
 }
 export function overlapsAssignment(assignment: Assignment, other: Assignment) {
-  const first = (shift: Assignment) => Date.parse(shift.flex?.action === 'in' ? shift.flex.from : shift.startsAt);
-  const last = (shift: Assignment) => shift.flex?.action === 'out' ? windowEnd(shift.flex.to) + 1 : Date.parse(shift.endsAt);
+  const first = (shift: Assignment) => Date.parse(assignmentStartsAt(shift));
+  const last = (shift: Assignment) => shift.flex?.action === 'out' && !shift.flex.byPunch
+    ? windowEnd(shift.flex.to) + 1 : Date.parse(shift.endsAt);
   return assignment.userId === other.userId && assignment.id !== other.id
     && first(assignment) < last(other) && first(other) < last(assignment);
 }
@@ -89,28 +92,33 @@ export function calculate(shift: Assignment, checkIn: string, checkOut: string |
   const flexibleIn = shift.flex?.action === 'in' ? shift.flex : undefined;
   const flexibleOut = shift.flex?.action === 'out' ? shift.flex : undefined;
   const lateFrom = flexibleIn?.to ?? shift.startsAt;
-  const late = Date.parse(checkIn) > (flexibleIn ? windowEnd(flexibleIn.to) : Date.parse(lateFrom) + shift.graceMinutes * MINUTE);
+  const late = !openFlex(shift, 'in') && Date.parse(checkIn) > (flexibleIn?.to
+    ? windowEnd(flexibleIn.to) : Date.parse(lateFrom) + shift.graceMinutes * MINUTE);
   return {
     id: shift.id, userId: shift.userId, date: shift.date, assignmentId: shift.id,
     shiftName: shift.name, startsAt: shift.startsAt, endsAt: shift.endsAt, graceMinutes: shift.graceMinutes,
     checkIn, checkOut, adjusted,
     ...(shift.flex && { flex: shift.flex }),
     lateMinutes: late ? Math.max(1, minuteDelta(checkIn, lateFrom)) : 0,
-    earlyMinutes: checkOut ? minuteDelta(flexibleOut?.from ?? shift.endsAt, checkOut) : 0,
-    overtimeMinutes: checkOut ? minuteDelta(checkOut, flexibleOut?.to ?? shift.endsAt) : 0,
+    earlyMinutes: checkOut && !openFlex(shift, 'out') ? minuteDelta(flexibleOut?.from ?? shift.endsAt, checkOut) : 0,
+    overtimeMinutes: checkOut && !openFlex(shift, 'out') ? minuteDelta(checkOut, flexibleOut?.to ?? shift.endsAt) : 0,
     workedMinutes: checkOut ? Math.max(0, Math.floor((Date.parse(checkOut) - workedFrom({ checkIn, ...shift })) / MINUTE)) : 0,
   };
 }
-export const checkInOpens = (shift: Assignment) =>
-  shift.flex?.action === 'in' ? Date.parse(shift.flex.from) : Date.parse(shift.startsAt) - 60 * MINUTE;
-export const assignmentStartsAt = (shift: Assignment) => shift.flex?.action === 'in' ? shift.flex.from : shift.startsAt;
+export function checkInOpens(shift: Assignment, preceding?: Attendance) {
+  if (shift.flex?.action !== 'in') return Date.parse(shift.startsAt) - 60 * MINUTE;
+  if (!shift.flex.byPunch) return Date.parse(shift.flex.from);
+  const checkedOut = preceding?.assignmentId === assignmentKey(shift.userId, shift.date)
+    && preceding.flex?.action === 'out' && preceding.checkOut;
+  return Date.parse(checkedOut || shift.startsAt);
+}
+export const assignmentStartsAt = (shift: Assignment) => shift.flex?.action === 'in' && !shift.flex.byPunch ? shift.flex.from : shift.startsAt;
 const checkInCloses = (shift: Assignment) =>
-  shift.flex?.action === 'in' ? windowEnd(shift.flex.to) + 1 : Date.parse(shift.endsAt);
+  shift.flex?.action === 'in' && !shift.flex.byPunch ? windowEnd(shift.flex.to) + 1 : Date.parse(shift.endsAt);
 const checkOutCloses = (shift: Pick<Assignment, 'flex' | 'endsAt'>) =>
-  shift.flex?.action === 'out' ? windowEnd(shift.flex.to) : Date.parse(shift.endsAt) + 240 * MINUTE;
+  shift.flex?.action === 'out' && !shift.flex.byPunch ? windowEnd(shift.flex.to) : Date.parse(shift.endsAt) + 240 * MINUTE;
 function checkoutSuperseded(row: Attendance, next: Assignment, epoch: number) {
-  const flexibleOut = row.flex?.action === 'out';
-  const end = flexibleOut ? checkOutCloses(row) : Date.parse(row.endsAt);
+  const end = row.flex?.action === 'out' && !row.flex.byPunch ? checkOutCloses(row) : Date.parse(row.endsAt);
   return row.userId === next.userId && Date.parse(next.startsAt) >= end && epoch > end && epoch >= checkInOpens(next);
 }
 export function missedCheckouts(rows: Attendance[], next: Assignment, now: string) {
@@ -127,10 +135,12 @@ export function chooseAction(assignments: Assignment[], rows: Attendance[], now:
   for (const shift of ordered) {
     const row = stored.get(shift.id);
     if (row && epoch >= Date.parse(row.checkIn) && recordStatus(row, shift, now, ordered) === 'working') {
-      return { action: shift.flex?.action === 'out' && now < shift.flex.from ? null : 'out', currentAssignment: shift };
+      const opens = shift.flex?.byPunch ? shift.startsAt : shift.flex?.from;
+      return { action: shift.flex?.action === 'out' && opens && now < opens ? null : 'out', currentAssignment: shift };
     }
   }
-  const shift = ordered.find(a => !stored.has(a.id) && epoch >= checkInOpens(a) && epoch < checkInCloses(a));
+  const shift = ordered.find(a => !stored.has(a.id) && epoch < checkInCloses(a)
+    && epoch >= checkInOpens(a, stored.get(assignmentKey(a.userId, a.date))));
   if (shift) return { action: 'in', currentAssignment: shift };
   const today = workDate(now);
   const todayShifts = ordered.filter(a => a.date === today);
@@ -161,12 +171,13 @@ export function recordsWithMissingOut(records: Attendance[], schedule: Assignmen
     ? { ...row, missingOut: true } : row);
 }
 export function requestedTimesFit(shift: Assignment, checkIn: string, checkOut: string | null, now: string) {
-  const start = Date.parse(shift.flex?.action === 'in' ? shift.flex.from : shift.startsAt);
+  const start = openFlex(shift, 'in') ? Date.parse(instant(shift.date, '00:00'))
+    : Date.parse(assignmentStartsAt(shift)) - 240 * MINUTE;
   const end = Date.parse(shift.endsAt);
   const first = Date.parse(checkIn);
   const last = checkOut === null ? first : Date.parse(checkOut);
-  return first >= start - 240 * MINUTE && first < end && last >= first
-    && last <= Math.min(Date.parse(now), (shift.flex?.action === 'out' ? windowEnd(shift.flex.to) : end) + 480 * MINUTE);
+  return first >= start && first < end && last >= first
+    && last <= Math.min(Date.parse(now), (shift.flex?.action === 'out' && !shift.flex.byPunch ? windowEnd(shift.flex.to) : end) + 480 * MINUTE);
 }
 export const duration = (minutes: number) => Math.floor(minutes / 60) + 'g ' + (minutes % 60) + 'p';
 

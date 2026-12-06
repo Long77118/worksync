@@ -5,7 +5,7 @@ import { AppError } from '../../apps/api/src/http';
 import { digest, hmac, verifyFirebase } from '../../apps/api/src/crypto';
 import type { Device, Credential, Env } from '../../apps/api/src/models';
 import type { Database, Query, Transaction } from '../../apps/api/src/store';
-import { adjustmentBaseVersion, assignmentFor, assignmentKey, calculate, dayOffset, instant } from '../../packages/shared/attendance';
+import { adjustmentBaseVersion, assignmentFor, assignmentKey, calculate, dayOffset, flexibleBreakAfter, instant } from '../../packages/shared/attendance';
 import { employeeAuthEmail } from '../../packages/shared/accounts';
 import { builtInTemplates, defaultNotificationConfig, type NotificationLog } from '../../packages/shared/notifications';
 import { runNotifications } from '../../apps/api/src/notifications';
@@ -1339,6 +1339,32 @@ describe('Phân ca theo khung linh hoạt', () => {
     expect((await finish(old)).status).toBe(409);
     expect(await punchAt('in', '12:30')).toMatchObject({ id: middleKey });
     expect(await db.get('attendance/' + assignment.id)).toMatchObject({ missingOut: true, checkOut: null });
+  });
+
+  it('để trống hai mốc, cho vào ca giữa theo lượt ra thực tế và ghi giờ dù nghỉ quá 120 phút', async () => {
+    await toggle(true);
+    for (const template of [first, second]) {
+      const { id, ...data } = template;
+      expect((await api('/admin/shifts/' + id, { as: 'adm', method: 'PUT',
+        data: { ...data, flex: { action: template.flex?.action, from: '10:00' } } })).status).toBe(400);
+      expect((await api('/admin/shifts/' + id, { as: 'adm', method: 'PUT',
+        data: { ...data, flex: { action: template.flex?.action } } })).status).toBe(200);
+    }
+    const firstResponse = await assign(first, 1);
+    const secondResponse = await assign(second, 2);
+    expect([firstResponse.status, secondResponse.status]).toEqual([201, 201]);
+    const morning = await firstResponse.json();
+    const middle = await secondResponse.json();
+    expect(middle).toMatchObject({ flex: { action: 'in', from: instant(day, '13:00'), to: instant(day, '16:00'), byPunch: true } });
+    await punchAt('in', '05:55');
+    expect((await api('/employee/punch/options', { data: { action: 'out' } })).status).toBe(409);
+    const before = await punchAt('out', '09:45');
+    expect(before).toMatchObject({ workedMinutes: 225, earlyMinutes: 0, overtimeMinutes: 0 });
+    expect(await (await api('/employee/home')).json()).toMatchObject({ action: 'in', currentAssignment: { id: middleKey } });
+    const after = await punchAt('in', '11:46');
+    expect(after).toMatchObject({ id: middleKey, lateMinutes: 0 });
+    expect(flexibleBreakAfter(middle, morning, after, before)).toEqual({ minutes: 121, exceeded: true });
+    expect(await punchAt('out', '16:00')).toMatchObject({ workedMinutes: 254 });
   });
 
   it('tạm dừng bổ sung lịch lặp và tiếp tục tạo cả hai ca khi bật lại', async () => {

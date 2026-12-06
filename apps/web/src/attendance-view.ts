@@ -21,7 +21,8 @@ export function attendanceView(home: EmployeeHome, now: string) {
     const row = byId.get(shift.id);
     const preceding = assignmentKey(shift.userId, shift.date);
     const longBreak = flexibleBreakAfter(shift, byShift.get(preceding), row, byId.get(preceding))?.exceeded;
-    return { shift, row, longBreak, status: recordStatus(row, shift, now, home.assignments), opens: new Date(checkInOpens(shift)).toISOString() };
+    return { shift, row, longBreak, status: recordStatus(row, shift, now, home.assignments),
+      opens: new Date(checkInOpens(shift, byId.get(preceding))).toISOString() };
   });
   const current = shifts.find(item => item.shift.id === currentAssignment?.id);
   const next = shifts.find(item => item.status === 'scheduled' && item.opens > now);

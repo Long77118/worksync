@@ -155,20 +155,20 @@ function Shifts({ client, data, open, session, range, setRange, refresh }: Props
         { name: 'flexAction', label: 'Khung linh hoạt', required: false, value: shift?.flex?.action, emptyOption: 'Giờ cố định', options: [
           { value: 'out', label: 'Ra ca đầu (ca 1)' }, { value: 'in', label: 'Vào ca giữa (ca 2)' },
         ] },
-        { name: 'flexFrom', label: 'Khung linh hoạt từ', type: 'time', required: false, value: shift?.flex?.from },
-        { name: 'flexTo', label: 'Khung linh hoạt đến', type: 'time', required: false, value: shift?.flex?.to },
+        { name: 'flexFrom', label: 'Khung linh hoạt từ', type: 'time', required: false, value: shift?.flex?.byPunch ? undefined : shift?.flex?.from },
+        { name: 'flexTo', label: 'Khung linh hoạt đến', type: 'time', required: false, value: shift?.flex?.byPunch ? undefined : shift?.flex?.to },
       ] : [])],
     note: data.settings.flexibleBreakEnabled || shift?.flex
-      ? 'Khung linh hoạt phải cùng ngày và chứa giờ theo lịch. Dùng hai mẫu ca để phân ra ca 1 và vào ca 2.'
+      ? 'Có thể để trống cả hai ô giờ để tính nghỉ từ lượt chấm thực tế. Nếu đặt khung, hãy nhập đủ hai giờ trong ngày và bao gồm giờ theo lịch.'
       : 'Giờ kết thúc sớm hơn giờ bắt đầu sẽ được tính sang ngày hôm sau.',
     run: async form => {
       const action = asText(form, 'flexAction');
       const from = asText(form, 'flexFrom');
       const to = asText(form, 'flexTo');
-      if (action && (!from || !to)) throw new UIError('Hãy nhập giờ đầu và giờ cuối của khung linh hoạt.');
+      if (action && Boolean(from) !== Boolean(to)) throw new UIError('Hãy nhập đủ hai giờ hoặc để trống cả hai ô.');
       await client.call('/admin/shifts' + (shift ? '/' + shift.id : ''), shift ? 'PUT' : 'POST', {
         name: asText(form, 'name'), start: asText(form, 'start'), end: asText(form, 'end'), graceMinutes: Number(asText(form, 'grace')),
-        ...(action && { flex: { action, from, to } }),
+        ...(action && { flex: { action, ...(from && to && { from, to }) } }),
       });
     },
   });

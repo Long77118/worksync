@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { employeePasswordMin, normalizePhone, passwordMax } from '../shared/accounts';
+import type { Shift } from '../types';
 export const id = z.string().regex(/^[A-Za-z0-9_~-]{1,210}$/);
 export const date = z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(value => {
   const instant = new Date(value + 'T00:00:00Z');
@@ -43,14 +44,23 @@ export const assertionFinish = z.object({
 }).strict();
 export const shiftForm = z.object({
   name: text(), start: time, end: time, graceMinutes: z.number().int().min(0).max(120),
-  flex: z.object({ action, from: time, to: time }).strict().optional(),
+  flex: z.union([
+    z.object({ action, from: time, to: time }).strict(),
+    z.object({ action }).strict(),
+  ]).optional(),
 }).strict().refine(row => {
   if (!row.flex) return row.start !== row.end;
+  if (!('from' in row.flex)) return row.start < row.end;
   const { action, from, to } = row.flex;
   return from < to && (action === 'out'
     ? row.start < from && from <= row.end && row.end <= to
     : from <= row.start && row.start <= to && to < row.end);
-}, 'Khung linh hoạt phải cùng ngày, chứa giờ theo lịch và chừa thời gian làm việc.');
+}, 'Ca linh hoạt phải cùng ngày. Nếu nhập khung giờ, khung phải chứa giờ theo lịch và chừa thời gian làm việc.')
+  .transform((row): Omit<Shift, 'id'> => {
+    const { flex, ...shift } = row;
+    if (!flex) return shift;
+    return { ...shift, flex: 'from' in flex ? flex : { ...flex, from: row.start, to: row.end, byPunch: true } };
+  });
 export const assignmentForm = z.object({
   userId: id, date, shiftId: id, slot: z.number().int().min(1).max(3).default(1), createOnly: z.boolean().optional(),
 }).strict();

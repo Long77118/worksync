@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { assignmentFor, assignmentKey, calculate, chooseAction, flexibleBreakAfter, flexibleBreakWarning, instant, recordStatus, requestedTimesFit, workDate, workDates } from '../../packages/shared/attendance';
-import { assignmentForm } from '../../packages/validation';
+import { assignmentForm, shiftForm } from '../../packages/validation';
 import { matchNetwork, normalizeCidr, sourceIp } from '../../apps/api/src/network';
 import type { Env } from '../../apps/api/src/models';
 import { monthlyWorkbook, timesheetRows, workbook } from '../../apps/web/src/excel';
@@ -38,6 +38,18 @@ describe('Quy tắc ca làm', () => {
     const checkIn = instant(day, '12:10');
     expect(calculate(afternoon, checkIn, afternoon.endsAt).workedMinutes).toBe(240);
     expect(calculate(afternoon, checkIn, instant(day, '12:30')).workedMinutes).toBe(0);
+  });
+  it('mở ca giữa từ giờ theo lịch khi chưa có lượt ra ca đầu', () => {
+    const first = assignmentFor({ id: 'first', ...shiftForm.parse({
+      name: 'Ca đầu', start: '06:00', end: '11:00', graceMinutes: 5, flex: { action: 'out' },
+    }) }, 'u1', day);
+    const middle = assignmentFor({ id: 'middle', ...shiftForm.parse({
+      name: 'Ca giữa', start: '13:00', end: '16:00', graceMinutes: 5, flex: { action: 'in' },
+    }) }, 'u1', day, 2);
+    const open = calculate(first, first.startsAt, null);
+    expect(chooseAction([first, middle], [open], instant(day, '12:59'))).toMatchObject({ action: 'out', currentAssignment: first });
+    expect(chooseAction([first, middle], [open], instant(day, '13:00'))).toMatchObject({ action: 'in', currentAssignment: middle });
+    expect(recordStatus(open, first, instant(day, '13:00'), [first, middle])).toBe('missing-out');
   });
   it('xác định ngày Việt Nam ở nửa đêm', () => {
     expect(workDate('2026-11-27T16:59:59Z')).toBe(day);

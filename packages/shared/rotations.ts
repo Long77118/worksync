@@ -114,7 +114,8 @@ export function planRotation(
         ?? (current && assignmentStartsAt(current) <= now || expected && assignmentStartsAt(expected) <= now ? lockedRotationIssue : undefined);
       const same = current && expected && current.shiftId === expected.shiftId && current.name === expected.name
         && current.startsAt === expected.startsAt && current.endsAt === expected.endsAt && current.graceMinutes === expected.graceMinutes
-        && current.flex?.action === expected.flex?.action && current.flex?.from === expected.flex?.from && current.flex?.to === expected.flex?.to;
+        && current.flex?.action === expected.flex?.action && current.flex?.from === expected.flex?.from && current.flex?.to === expected.flex?.to
+        && current.flex?.byPunch === expected.flex?.byPunch;
       slots.push({ current, expected, reason, action: reason || same ? 'keep' : !expected ? 'remove' : current ? 'update' : 'add' });
     }
     const note = approvedLeave.has(date) ? 'Nghỉ phép đã duyệt'
