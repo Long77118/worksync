@@ -1,5 +1,6 @@
 import type { Assignment, Attendance, User } from '../../../packages/types';
-import { MINUTE, workDate } from '../../../packages/shared/attendance';
+import { breakMessage, breakTitle, breakRules, breakState, shiftTitle, type BreakRule } from '../../../packages/shared/reminders';
+import { assignmentKey, flexibleBreakMinutes, MINUTE, workDate } from '../../../packages/shared/attendance';
 import {
   builtInTemplates, completedWorkDate, defaultNotificationConfig, defaultNotificationPreferences, reminderRules,
   type NotificationConfig, type NotificationGroup, type NotificationLog, type NotificationPreferences,
@@ -29,7 +30,7 @@ type TemplateOverride = NotificationTemplate | { id: string; removed: true };
 type Usage = { content: string; at: string };
 interface Candidate {
   id: string; assignmentId: string; userId: string; date: string;
-  ruleId: ReminderRule['id']; anchor: string; dueAt: string;
+  ruleId: ReminderRule['id'] | BreakRule['id']; anchor: string; dueAt: string;
 }
 interface Job extends Candidate {
   state: 'sending' | 'retry' | 'done'; attempt: number; nextAt?: string; template: NotificationTemplate;
@@ -87,9 +88,45 @@ async function readDocuments(db: Reader, paths: string[]) {
   return <T>(path: string) => (documents.get(path) ?? null) as T | null;
 }
 
+interface BreakIndex { userId: string; date: string; checkOut: string; dueAt: string }
+async function dueBreaks(db: Reader, now: string): Promise<Candidate[]> {
+  const epoch = Date.parse(now);
+  const rows = await db.query<BreakIndex>('notificationBreaks', {
+    filters: between('dueAt', timestamp(epoch - retryWindow), timestamp(epoch + breakRules[0].minutes * MINUTE)),
+    order: { field: 'dueAt' },
+  });
+  const candidates: Candidate[] = [];
+  for (const { userId, date, checkOut, dueAt } of rows) {
+    const assignmentId = assignmentKey(userId, date, 2);
+    for (const rule of breakRules) {
+      const due = Date.parse(dueAt) - rule.minutes * MINUTE;
+      if (due > epoch || due + retryWindow <= epoch) continue;
+      const id = await digest([assignmentId, rule.id, checkOut].join('|'));
+      candidates.push({ id, assignmentId, userId, date, ruleId: rule.id, anchor: checkOut, dueAt: timestamp(due) });
+    }
+  }
+  return candidates;
+}
+
+const breakSource = (c: Candidate) => attendancePath(assignmentKey(c.userId, c.date));
+function reminderPlan(c: Candidate, shift: Assignment | null, docs: <T>(path: string) => T | null, config: NotificationConfig, now: string) {
+  if (!shift || shift.userId !== c.userId || shift.date !== c.date) return;
+  const row = docs<Attendance>(attendancePath(c.assignmentId));
+  const rule = reminderRules.find(r => r.id === c.ruleId);
+  if (rule) {
+    if (shift[rule.field] !== c.anchor || !reminderStillApplies(rule, shift, row, now)) return;
+    return { rule, shift, scheduledAt: dueTime(c.anchor, rule, config) };
+  }
+  const pause = breakRules.find(r => r.id === c.ruleId);
+  const before = docs<Attendance>(breakSource(c));
+  const state = breakState(shift, before, row, Date.parse(now));
+  if (!pause || before?.checkOut !== c.anchor || !state || state.deadline < state.opens || state.deadline >= state.closes) return;
+  return { pause, deadline: state.deadline, scheduledAt: state.deadline - pause.minutes * MINUTE };
+}
+
 async function dueCandidates(db: Reader, policy: NotificationConfig, now: string) {
   const end = Date.parse(now);
-  const due = await Promise.all(reminderRules.map(async rule => {
+  const due = await Promise.all([dueBreaks(db, now), ...reminderRules.map(async rule => {
     const offset = rule.direction * policy.offsets[rule.id] * MINUTE;
     const shifts = await db.query<Assignment>('shiftAssignments', {
       filters: between(rule.field, timestamp(end - offset - retryWindow), timestamp(end - offset)),
@@ -101,7 +138,7 @@ async function dueCandidates(db: Reader, policy: NotificationConfig, now: string
       return { id, assignmentId: shift.id, userId: shift.userId, date: shift.date, ruleId: rule.id,
         anchor, dueAt: timestamp(dueTime(anchor, rule, policy)) };
     }));
-  }));
+  })]);
   return due.flat().sort((a, b) => a.dueAt.localeCompare(b.dueAt));
 }
 
@@ -119,7 +156,7 @@ async function claimDeliveries(db: Database, candidates: Candidate[], templates:
   return db.transaction(async tx => {
     const docs = await readDocuments(tx, [notificationConfigPath, ...candidates.flatMap(c => [
       jobPath(c.id), userPath(c.userId), notificationPreferencePath(c.userId), assignmentPath(c.assignmentId),
-      attendancePath(c.assignmentId), leavePath(c.userId, c.date), leavePath(c.userId, today), historyPath(c.userId),
+      attendancePath(c.assignmentId), ...(c.ruleId.startsWith('break') ? [breakSource(c)] : []), leavePath(c.userId, c.date), leavePath(c.userId, today), historyPath(c.userId),
     ])]);
     const config = docs<NotificationConfig>(notificationConfigPath) ?? defaultNotificationConfig;
     const pending = candidates.filter(c => {
@@ -140,25 +177,30 @@ async function claimDeliveries(db: Database, candidates: Candidate[], templates:
         continue;
       }
       if (deliveries.length >= maxSends) continue;
-      const rule = reminderRules.find(row => row.id === candidate.ruleId);
-      const shift = docs<Assignment>(assignmentPath(candidate.assignmentId));
+      const plan = reminderPlan(candidate, docs<Assignment>(assignmentPath(candidate.assignmentId)), docs, config, now);
       const user = docs<User>(userPath(candidate.userId));
       const prefs = docs<NotificationPreferences>(notificationPreferencePath(candidate.userId));
       const key = user?.activeDeviceId ? notificationSubscriptionPath(user.id, user.activeDeviceId) : '';
       const subscription = devices<StoredSubscription>(key);
       const device = user?.activeDeviceId ? devices<Device>(devicePath(user.activeDeviceId)) : null;
-      const scheduledAt = rule ? dueTime(candidate.anchor, rule, config) : 0;
-      if (!config.enabled || !rule || !shift || shift.userId !== candidate.userId || shift[rule.field] !== candidate.anchor
+      const scheduledAt = plan?.scheduledAt ?? 0;
+      if (!config.enabled || !plan
         || !active(user) || !prefs?.enabled || !subscription || subscription.userId !== user.id || device?.state !== 'active' || device.userId !== user.id
         || leaveApproved(docs<LeaveStatus>(leavePath(user.id, candidate.date))) || leaveApproved(docs<LeaveStatus>(leavePath(user.id, today)))
-        || scheduledAt > epoch || scheduledAt + retryWindow <= epoch
-        || !reminderStillApplies(rule, shift, docs<Attendance>(attendancePath(shift.id)), now)) {
+        || scheduledAt > epoch || scheduledAt + retryWindow <= epoch) {
         if (previous) tx.set(jobPath(previous.id), { ...previous, state: 'done', nextAt: undefined });
         continue;
       }
       const history = histories.get(user.id) ?? docs<{ recent: Usage[] }>(historyPath(user.id))?.recent ?? [];
-      const chosen = previous ? null : chooseNotification(templates, rule.group, prefs.tone, history, now);
-      const template = previous?.template ?? chosen?.template;
+      const chosen = previous || !plan.rule ? null : chooseNotification(templates, plan.rule.group, prefs.tone, history, now);
+      let template = previous?.template;
+      if (!template && plan.pause) template = {
+        id: plan.pause.id, group: 'before-in', tone: prefs.tone, ...breakMessage(plan.pause, plan.deadline, prefs.tone, epoch),
+      };
+      if (chosen && plan.rule) template = {
+        ...chosen.template, title: shiftTitle(plan.rule, plan.shift, config.offsets[plan.rule.id]),
+        message: chosen.template.title + ' · ' + chosen.template.message,
+      };
       if (!template) continue;
       if (chosen) histories.set(user.id, chosen.recent);
       const job: Job = { ...candidate, dueAt: timestamp(scheduledAt), state: 'sending', nextAt: timestamp(epoch + unresolvedWindow),
@@ -194,21 +236,20 @@ async function eligibleToSend(db: Reader, deliveries: Delivery[], now: string) {
   const today = workDate(now);
   const docs = await readDocuments(db, [notificationConfigPath, ...deliveries.flatMap(({ job, subscriptionPath: path }) => [
     assignmentPath(job.assignmentId), attendancePath(job.assignmentId), userPath(job.userId), path,
+    ...(job.ruleId.startsWith('break') ? [breakSource(job)] : []),
     notificationPreferencePath(job.userId), leavePath(job.userId, job.date), leavePath(job.userId, today),
   ])]);
   const config = docs<NotificationConfig>(notificationConfigPath) ?? defaultNotificationConfig;
   return deliveries.map(({ job, subscription, subscriptionPath: path }) => {
-    const rule = reminderRules.find(row => row.id === job.ruleId);
-    const shift = docs<Assignment>(assignmentPath(job.assignmentId));
-    const row = docs<Attendance>(attendancePath(job.assignmentId));
+    const plan = reminderPlan(job, docs<Assignment>(assignmentPath(job.assignmentId)), docs, config, now);
     const user = docs<User>(userPath(job.userId));
     const saved = docs<StoredSubscription>(path);
-    return Boolean(config.enabled && rule && shift?.[rule.field] === job.anchor && shift.userId === job.userId
+    return Boolean(config.enabled && plan
       && active(user) && user.activeDeviceId && notificationSubscriptionPath(user.id, user.activeDeviceId) === path
       && saved?.endpoint === subscription.endpoint && saved.savedAt === subscription.savedAt
       && docs<NotificationPreferences>(notificationPreferencePath(user.id))?.enabled
       && !leaveApproved(docs<LeaveStatus>(leavePath(user.id, job.date))) && !leaveApproved(docs<LeaveStatus>(leavePath(user.id, today)))
-      && dueTime(job.anchor, rule, config) === Date.parse(job.dueAt) && reminderStillApplies(rule, shift, row, now));
+      && plan.scheduledAt === Date.parse(job.dueAt));
   });
 }
 
@@ -231,8 +272,11 @@ export async function runNotifications(db: Database, env: Env, now = iso(), send
     attempts.push(...await Promise.all(batch.map(async (delivery, index) => {
       const { job, subscription } = delivery;
       if (!eligible[index]) return { delivery, result: { accepted: false, skipped: true, detail: 'no_longer_eligible' } };
-      const ttl = Math.min(delivery.ttl, Math.ceil((Date.parse(job.dueAt) + retryWindow - Date.parse(clock())) / 1000));
-      const result = ttl > 0 ? await send(env, subscription, { title: job.template.title, message: job.template.message, tag: job.id }, ttl)
+      const epoch = Date.parse(clock());
+      const ttl = Math.min(delivery.ttl, Math.ceil((Date.parse(job.dueAt) + retryWindow - epoch) / 1000));
+      const title = job.ruleId.startsWith('break')
+        ? breakTitle(Date.parse(job.anchor) + flexibleBreakMinutes * MINUTE, epoch) : job.template.title;
+      const result = ttl > 0 ? await send(env, subscription, { title, message: job.template.message, tag: job.id }, ttl)
         : { accepted: false, detail: 'stale' };
       return { delivery, result };
     })));
@@ -265,7 +309,7 @@ export async function completedNotification(db: Database, uid: string, assignmen
 export async function cleanupNotifications(db: Database, now = iso(), maxBatches = 4) {
   const cutoff = (days: number) => timestamp(Date.parse(now) - days * 24 * 60 * MINUTE);
   for (const [collection, field, before] of [
-    ['notificationJobs', 'dueAt', cutoff(14)], ['notificationJobs', 'at', cutoff(14)],
+    ['notificationBreaks', 'dueAt', cutoff(1)], ['notificationJobs', 'dueAt', cutoff(14)], ['notificationJobs', 'at', cutoff(14)],
     ['notificationHistory', 'updatedAt', cutoff(14)], ['notificationLogs', 'at', cutoff(90)],
   ]) {
     for (let batch = 0; batch < maxBatches; batch++) {

@@ -27,7 +27,7 @@ export function demoNotifications() {
   }
   return (path: string, method: string, input: Record<string, unknown>, user: User, now: string, records: Attendance[], assignments: Assignment[]) => {
     const prefs = state.preferences[user.id] ?? defaultNotificationPreferences;
-    if (path === '/notifications/settings') return { preferences: prefs, publicKey: null };
+    if (path === '/notifications/settings') return { preferences: prefs, publicKey: null, config: state.config };
     if (path === '/notifications/preferences') {
       const parsed = notificationPreferencesForm.safeParse(input);
       if (!parsed.success) throw new UIError('Cài đặt thông báo không hợp lệ.');

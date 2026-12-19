@@ -147,3 +147,35 @@
   .punch-receipt { padding:10px 12px; }
   .app-employee .bottom-nav { padding-inline:6px; }
 }
+
+.shift-reminder {
+  --reminder-ink:var(--receipt-ink);
+  --reminder-bg:var(--receipt-surface);
+  color:var(--reminder-ink);
+  background:var(--reminder-bg);
+  padding:14px 16px;
+  border-radius:18px;
+  border:1px solid color-mix(in srgb, currentColor 17%, transparent);
+  display:grid;
+  gap:8px;
+  min-width:0;
+}
+.shift-reminder[data-level="watch"] { --reminder-bg:var(--wait-surface); --reminder-ink:var(--wait-ink); }
+.shift-reminder[data-level="soon"] { --reminder-bg:#ffe5c9; --reminder-ink:#843700; }
+.shift-reminder[data-level="late"] { --reminder-bg:#ffe1dc; --reminder-ink:#852f2b; }
+[data-theme="dark"] .shift-reminder[data-level="soon"] { --reminder-bg:#49321d; --reminder-ink:#ffdaac; }
+[data-theme="dark"] .shift-reminder[data-level="late"] { --reminder-bg:#492725; --reminder-ink:#ffd4cb; }
+.reminder-heading, .reminder-line { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.reminder-heading strong { font-size:16px; font-weight:800; }
+.reminder-heading time { margin-left:auto; font-size:23px; font-variant-numeric:tabular-nums; line-height:1.15; font-weight:800; }
+.reminder-line p { flex:1 1 145px; font-size:14px; line-height:1.4; margin:0; color:inherit; overflow-wrap:anywhere; }
+.shift-reminder progress { appearance:none; width:100%; height:6px; border:0; border-radius:6px; background:color-mix(in srgb,currentColor 14%,transparent); overflow:hidden; color:inherit; }
+.shift-reminder progress::-webkit-progress-bar { background:transparent; }
+.shift-reminder progress::-webkit-progress-value { background:currentColor; border-radius:6px; }
+.shift-reminder progress::-moz-progress-bar { background:currentColor; border-radius:6px; }
+.reminder-action { min-height:44px; border-radius:13px; background:var(--reminder-ink); color:var(--reminder-bg); font-weight:800; padding:8px 14px; font-size:14px; border:none; }
+.reminder-action:disabled { opacity:.65; }
+@media (prefers-reduced-motion:no-preference) {
+  .shift-reminder { animation:reminder-enter .18s ease-out; }
+  @keyframes reminder-enter { from { opacity:0; transform:translateY(-4px); } }
+}

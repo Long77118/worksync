@@ -6,7 +6,7 @@ import { employeeAuthEmail } from '../../../packages/shared/accounts';
 import { needsAdditionalRange, replacementNetworkCidr } from '../../../packages/shared/network';
 import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentSlots, calculate, dayOffset, flexSlot, instant, matchesAttendanceTimes, monthDates, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
 import type { adminAdjustmentForm, assignmentForm, attendanceDeleteForm, decisionForm, employeeForm, employeeUpdate, networkForm, networkIpUpdate, rescheduleForm, shiftForm } from '../../../packages/validation';
-import { audit, currentActor, dated, datedWork, defaultSettings, flexibleBreakEnabled, requireSeparateWorkedTime, settingsPath } from './records';
+import { saveAttendance, audit, currentActor, dated, datedWork, defaultSettings, flexibleBreakEnabled, requireSeparateWorkedTime, settingsPath } from './records';
 import { changeAccount, createAccount, lookupAccount, type Actor } from './identity';
 import { deviceRequestPath, deviceView, retire } from './device';
 import { matchNetwork, NETWORK_PATH, networkPolicy, normalizeCidr } from './network';
@@ -463,7 +463,7 @@ export function directAdjust(db: Database, actor: Actor, uid: string, input: z.i
     await currentActor(tx, actor, true);
     const { row, prior } = await adjusted(tx, uid, input.assignmentId, input);
     if (!matchesAttendanceTimes(prior, input.expected)) throw conflict('Giờ chấm công đã thay đổi. Hãy tải lại và kiểm tra trước khi lưu.');
-    tx.set('attendance/' + row.id, row);
+    saveAttendance(tx, row);
     adjustmentAudit(tx, actor.user.id, row, prior, input.reason);
     return row;
   });
@@ -487,6 +487,7 @@ export function removeAttendance(db: Database, actor: Actor, id: string, input: 
       audit(tx, actor.user.id, 'attendance.request_rejected', id, decisionReason, now);
     }
     tx.delete('attendance/' + id);
+    if (row.flex?.action === 'out') tx.delete('notificationBreaks/' + id);
     audit(tx, actor.user.id, 'attendance.deleted', id, input.reason + ' | ' + recordedTimes(row), now);
     return { ok: true };
   });
@@ -498,7 +499,7 @@ export function reviewAdjustment(db: Database, actor: Actor, id: string, input: 
     if (request.status !== 'pending') throw conflict('Yêu cầu đã được xử lý.');
     if (input.approve) {
       const { row, prior } = await adjusted(tx, request.userId, request.id, request, request);
-      tx.set('attendance/' + row.id, row);
+      saveAttendance(tx, row);
       adjustmentAudit(tx, actor.user.id, row, prior, input.reason);
     }
     const result = { ...request, status: input.approve ? 'approved' : 'rejected', decidedAt: iso(), decisionReason: input.reason };

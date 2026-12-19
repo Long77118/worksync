@@ -6,12 +6,26 @@ import {
 } from '../../../packages/shared/notifications';
 import type { Client } from './client';
 import { errorText } from './client';
-import { browserRegistration, disableBrowserPush, enableBrowserPush, pushSupported, sendBrowserTest } from './notification-client';
+import { browserRegistration, disableBrowserPush, enableBrowserPush, pushSupported, pushMatches, sendBrowserTest } from './notification-client';
 import { asText, Badge, dd, hm, Loading, Notice, PageTitle, Table, type Field, type ModalContent } from './ui';
 
 type Notify = (message: string, error?: boolean) => void;
 const toneOptions = [{ value: 'fun', label: 'Vui nhộn' }, { value: 'serious', label: 'Nghiêm túc' }];
 const groupOptions = Object.entries(notificationGroups).map(([value, label]) => ({ value, label }));
+
+async function inspectPush(settings: NotificationSettings, admin: boolean, demo: boolean) {
+  const registration = demo ? undefined : await browserRegistration();
+  const subscription = await registration?.pushManager.getSubscription();
+  const label = demo ? 'Bản demo' : !pushSupported() ? 'Trình duyệt chưa hỗ trợ'
+    : Notification.permission === 'denied' ? 'Đã chặn trong cài đặt'
+    : Notification.permission !== 'granted' ? 'Chưa cấp quyền'
+    : admin ? subscription ? 'Đã đăng ký trên trình duyệt' : 'Đã cấp quyền, chưa đăng ký'
+    : !settings.preferences.enabled ? 'Đã tắt nhắc bằng push'
+    : !settings.config?.enabled ? 'Quản trị viên đã tạm dừng nhắc ca'
+    : settings.publicKey && await pushMatches(settings, subscription) ? 'Sẵn sàng nhận thông báo'
+    : 'Cần kết nối lại thông báo';
+  return { registration, label };
+}
 
 export function NotificationControls({ client, notify, administrator = false, preview, onTest }: {
   client: Client; notify: Notify; administrator?: boolean; preview?: NotificationTemplate; onTest?(): void;
@@ -23,32 +37,24 @@ export function NotificationControls({ client, notify, administrator = false, pr
   const [error, setError] = useState('');
   useEffect(() => {
     let alive = true;
-    void client.call<NotificationSettings>('/notifications/settings').then(value => {
-      if (alive) setSettings(value);
+    void client.call<NotificationSettings>('/notifications/settings').then(async value => {
+      if (!alive) return;
+      setSettings(value);
+      const result = await inspectPush(value, administrator, client.demo);
+      if (alive) { setRegistration(result.registration); setPermission(result.label); }
     }).catch(error => { if (alive) setError(errorText(error)); });
-    if (!client.demo) void browserRegistration().then(async value => {
-      const subscribed = await value?.pushManager.getSubscription();
-      if (alive) {
-        setRegistration(value);
-        setPermission(!pushSupported() ? 'Trình duyệt chưa hỗ trợ' : Notification.permission === 'granted'
-          ? subscribed ? 'Đã cấp quyền và đăng ký' : 'Đã cấp quyền, chưa đăng ký'
-          : Notification.permission === 'denied' ? 'Đã chặn trong cài đặt' : 'Chưa cấp quyền');
-      }
-    }).catch(() => {});
     return () => { alive = false; };
-  }, [client]);
+  }, [client, administrator]);
   async function update(preferences: NotificationPreferences) {
     const saved = await client.call<NotificationPreferences>('/notifications/preferences', 'PUT', preferences);
     setSettings(previous => previous && { ...previous, preferences: saved });
   }
   async function checkPermission() {
-    if (client.demo) { setPermission('Bản demo'); return; }
-    if (!pushSupported()) { setPermission('Trình duyệt chưa hỗ trợ'); return; }
-    const current = await browserRegistration();
-    setRegistration(current);
-    const subscribed = await current?.pushManager.getSubscription();
-    setPermission(Notification.permission === 'granted' ? subscribed ? 'Đã cấp quyền và đăng ký' : 'Đã cấp quyền, chưa đăng ký'
-      : Notification.permission === 'denied' ? 'Đã chặn trong cài đặt' : 'Chưa cấp quyền');
+    const latest = await client.call<NotificationSettings>('/notifications/settings');
+    const result = await inspectPush(latest, administrator, client.demo);
+    setSettings(latest);
+    setRegistration(result.registration);
+    setPermission(result.label);
   }
   async function perform(run: () => Promise<void>, onError?: () => void) {
     setBusy(true); setError('');
@@ -71,6 +77,11 @@ export function NotificationControls({ client, notify, administrator = false, pr
               await checkPermission();
             });
           }} /> Nhắc chấm công bằng push</label>
+        <label className="check-field"><input type="checkbox" disabled={busy} checked={settings.preferences.reminders !== false}
+          onChange={event => {
+            const reminders = event.target.checked;
+            void perform(() => update({ ...settings.preferences, reminders }));
+          }} /> Nhắc ca và đếm ngược trên trang chủ</label>
         <label className="check-field"><input type="checkbox" disabled={busy} checked={settings.preferences.inApp}
           onChange={event => {
             const inApp = event.target.checked;
@@ -84,7 +95,7 @@ export function NotificationControls({ client, notify, administrator = false, pr
       </div>}
       <div className="notification-device">
       <h3>Quyền trên thiết bị này</h3>
-      <p role="status">Quyền trên thiết bị · {permission}</p>
+      <p role="status">Quyền trên thiết bị · <strong>{permission}</strong></p>
       {!settings.publicKey && !client.demo && <Notice>Dịch vụ nhắc chấm công chưa được cấu hình.</Notice>}
       <div className="notification-actions">
         <button className="button" disabled={busy} onClick={() => void perform(checkPermission)}>Kiểm tra quyền</button>
@@ -92,7 +103,7 @@ export function NotificationControls({ client, notify, administrator = false, pr
           onClick={() => void perform(async () => {
             if (!client.demo) await enableBrowserPush(client.call, registration, settings.publicKey);
             await checkPermission();
-          })}>{administrator ? 'Bật quyền trên thiết bị' : 'Đăng ký lại thiết bị'}</button>
+          })}>{administrator ? 'Bật quyền trên thiết bị' : 'Kết nối lại thông báo'}</button>
         <button className="button" disabled={busy || (!settings.publicKey && !client.demo)} onClick={() => void perform(async () => {
           if (client.demo) {
             await client.call('/notifications/test', 'POST', { content: preview });
@@ -102,7 +113,7 @@ export function NotificationControls({ client, notify, administrator = false, pr
             notify('Dịch vụ push đã nhận thông báo thử.');
           }
           onTest?.();
-        }, onTest)}>Gửi thông báo thử</button>
+        }, () => { onTest?.(); void checkPermission().catch(() => {}); })}>Gửi thông báo thử</button>
       </div>
       <details className="notification-guides">
         <summary>Cách bật trên Android và iPhone</summary>
@@ -202,10 +213,12 @@ export function AdminNotifications({ client, open, notify, person }: {
         <dl className="details">{reminderRules.map(rule => <div className="notification-offset" key={rule.id}>
           <dt>{rule.label}</dt><dd>{data.config.offsets[rule.id]} phút</dd>
         </div>)}</dl>
+        <p>Ca linh hoạt được nhắc khi còn 15 phút, 5 phút và khi hết 120 phút nghỉ tính từ lúc chấm ra ca đầu. Các mốc này cố định.</p>
       </section>
       <div className="notification-library">
       <section className="card employee-card">
         <div className="card-head"><h2>Kho nội dung</h2><button className="button" onClick={() => editTemplate()}><Plus size={16} /> Thêm mẫu</button></div>
+        <p>Khi gửi theo lịch, WorkSync đưa giờ ca lên tiêu đề và dùng mẫu bên dưới làm lời nhắc.</p>
         <div className="notification-actions notification-filters">
           <select aria-label="Nhóm thông báo" value={group} onChange={e => { setGroup(e.target.value as NotificationGroup); setPreviewId(''); }}>
             {groupOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>

@@ -80,3 +80,11 @@ Kiểm thử E2E chạy bản demo trên Chromium desktop, Chromium với viewpo
 - [Kiểm thử và nghiệm thu](docs/verification.md)
 
 `apps/web` chứa giao diện. `apps/api` chứa Worker. `packages` chứa kiểu dữ liệu, logic tính giờ và schema xác thực. `firebase` chứa cấu hình phân quyền và chỉ mục. `scripts` chứa công cụ khởi tạo và seed development.
+
+### Kiểm tra nhắc ca và nghỉ linh hoạt
+
+- Trong **Hồ sơ → Thông báo**, bật push và kiểm tra quyền trên đúng trình duyệt đã duyệt. Trạng thái sẵn sàng cho biết đăng ký trên trình duyệt khớp với máy chủ. Để kiểm tra hiển thị trên điện thoại, dùng **Gửi thông báo thử**. Nếu cần, chọn **Kết nối lại thông báo**. Thao tác này không thay đổi passkey.
+- Khi mở ứng dụng, trình duyệt đã được cấp quyền và có tùy chọn push đang bật sẽ thử đồng bộ đăng ký còn thiếu. Các trình duyệt yêu cầu thao tác trực tiếp có thể cần bấm kết nối lại. Không có hộp thoại xin quyền tự động.
+- Tùy chọn **Nhắc ca và đếm ngược trên trang chủ** hoạt động độc lập với push và lời chúc hoàn thành. Tắt hệ thống nhắc trong quản trị sẽ dừng cả nhắc ca và đếm ngược khi ứng dụng tải lại cấu hình.
+- Sáu mốc ca cố định giữ nguyên cấu hình của admin. Với cặp ca linh hoạt, sau khi chấm ra ca đầu, WorkSync dùng giờ thực tế cộng 120 phút để tính hạn quay lại. Ví dụ ra lúc 11:30 thì các mốc nhắc là 13:15, 13:25 và 13:30. Nếu hạn nằm ngoài khung được phép chấm vào ca giữa, ứng dụng ưu tiên khung giờ đã cấu hình và bỏ lời nhắc 120 phút. Không gửi thêm sau khi đã chấm vào hay được duyệt nghỉ.
+- Worker lưu mốc nghỉ trong `notificationBreaks` cùng giao dịch ghi công hoặc điều chỉnh. Cron dùng chỉ mục `dueAt` sẵn có và dọn mốc cũ sau một ngày. Không cần đổi schema D1 hoặc chuyển đổi dữ liệu. Lượt nghỉ đã bắt đầu trước khi cập nhật vẫn có đồng hồ trên trang chủ nhưng chưa được lập lịch push mới.

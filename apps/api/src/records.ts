@@ -1,9 +1,24 @@
 import type { Assignment, Attendance, Audit, Settings, User } from '../../../packages/types';
-import { assignmentKey, assignmentSlots, chooseAction, dayOffset, recordsWithMissingOut, workedOverlap, workDates } from '../../../packages/shared/attendance';
+import { flexibleBreakMinutes, MINUTE, assignmentKey, assignmentSlots, chooseAction, dayOffset, recordsWithMissingOut, workedOverlap, workDates } from '../../../packages/shared/attendance';
 import { checkActor, type Actor } from './identity';
 import { type Reader, type Transaction, between, eq } from './store';
 import { conflict, iso } from './http';
 import { leaveApproved, leavePath, type LeaveStatus } from './approved-leave';
+
+// Index the actual end of the break alongside the punch or adjustment, without changing attendance documents.
+export function saveAttendance(tx: Transaction, row: Attendance, create = false) {
+  tx.set('attendance/' + row.id, row, create);
+  if (row.flex?.action !== 'out') return;
+  const path = 'notificationBreaks/' + row.id;
+  if (!row.checkOut) {
+    if (!create) tx.delete(path);
+    return;
+  }
+  tx.set(path, {
+    id: row.id, userId: row.userId, date: row.date, checkOut: row.checkOut,
+    dueAt: new Date(Date.parse(row.checkOut) + flexibleBreakMinutes * MINUTE).toISOString(),
+  });
+}
 
 export const settingsPath = 'workplaces/main';
 export const defaultSettings: Settings = { workplaceName: 'WorkSync', address: '' };

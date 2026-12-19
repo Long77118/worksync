@@ -97,6 +97,11 @@ describe('D1 WorkSync storage', () => {
       ORDER BY json_extract(body, '$.date'), id`)
       .all('shiftAssignments', 'emp', '2026-11-30');
     expect(JSON.stringify(plan)).toContain('USING INDEX ws_user');
+    const breaks = binding.sqlite.prepare(`EXPLAIN QUERY PLAN SELECT id, body FROM worksync_documents
+      WHERE collection = ? AND json_type(body, '$.dueAt') IS NOT NULL
+      AND json_extract(body, '$.dueAt') BETWEEN ? AND ? ORDER BY json_extract(body, '$.dueAt'), id`)
+      .all('notificationBreaks', '2026-11-30T00:00:00Z', '2026-11-30T00:19:00Z');
+    expect(JSON.stringify(breaks)).toContain('USING INDEX ws_notif_due');
   });
 
   it('materializes and extends a fixed schedule using the same D1 calendar as attendance', async () => {

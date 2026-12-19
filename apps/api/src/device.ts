@@ -10,7 +10,7 @@ import { type Actor } from './identity';
 import type { Challenge, Credential, Device, Env } from './models';
 import { base64, digest, equalHash, from64, hmac, secret } from './crypto';
 import { AppError, conflict, denied, iso, must } from './http';
-import { audit, currentActor, defaultSettings, requireSeparateWorkedTime, settingsPath, workState } from './records';
+import { saveAttendance, audit, currentActor, defaultSettings, requireSeparateWorkedTime, settingsPath, workState } from './records';
 import { matchNetwork, networkPolicy, requireWorkNetwork } from './network';
 import type { Database, Reader, Transaction } from './store';
 import { eq } from './store';
@@ -342,7 +342,7 @@ export async function punch(env: Env, db: Database, actor: Actor, binding: Proof
         audit(tx, user.id, 'attendance.missing_out', missed.id, shift.id, now);
       }
     }
-    tx.set('attendance/' + record.id, record, challenge.kind === 'in');
+    saveAttendance(tx, record, challenge.kind === 'in');
     tx.set(credentialPath(stored.id), { ...stored, counter: verified.newCounter });
     tx.set(challengePath(challenge.id), { ...challenge, usedAt: now, assertionHash, result: record });
     audit(tx, user.id, 'attendance.' + challenge.kind, record.id, network.id, now);

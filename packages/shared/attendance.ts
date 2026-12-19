@@ -113,7 +113,7 @@ export function checkInOpens(shift: Assignment, preceding?: Attendance) {
   return Date.parse(checkedOut || shift.startsAt);
 }
 export const assignmentStartsAt = (shift: Assignment) => shift.flex?.action === 'in' && !shift.flex.byPunch ? shift.flex.from : shift.startsAt;
-const checkInCloses = (shift: Assignment) =>
+export const checkInCloses = (shift: Assignment) =>
   shift.flex?.action === 'in' && !shift.flex.byPunch ? windowEnd(shift.flex.to) + 1 : Date.parse(shift.endsAt);
 const checkOutCloses = (shift: Pick<Assignment, 'flex' | 'endsAt'>) =>
   shift.flex?.action === 'out' && !shift.flex.byPunch ? windowEnd(shift.flex.to) : Date.parse(shift.endsAt) + 240 * MINUTE;

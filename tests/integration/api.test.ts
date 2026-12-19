@@ -558,6 +558,88 @@ describe('Thông báo nhắc chấm công', () => {
     db.data.set(path, { ...subscription, installation, userId: employee.id, savedAt: now } satisfies StoredSubscription);
     db.data.set('notificationPreferences/emp', { enabled: true, inApp: true, tone: 'fun' });
   });
+  async function takeBreak() {
+    const early = assignmentFor({ id: 'early', name: 'Sáng', start: '07:00', end: '11:00', graceMinutes: 0,
+      flex: { action: 'out', from: '07:00', to: '11:00', byPunch: true } }, employee.id, day);
+    const middle = assignmentFor({ id: 'middle', name: 'Chiều', start: '13:00', end: '17:00', graceMinutes: 0,
+      flex: { action: 'in', from: '13:00', to: '17:00', byPunch: true } }, employee.id, day, 2);
+    db.data.set('shiftAssignments/' + early.id, early);
+    db.data.set('shiftAssignments/' + middle.id, middle);
+    db.data.set('attendance/' + early.id, calculate(early, early.startsAt, null));
+    clock('11:30');
+    expect((await finish(await makeChallenge('out'))).status).toBe(200);
+    return { early, middle };
+  }
+  it('nhắc theo giờ ra thực tế, chống trùng, dùng giờ Việt Nam và đúng ca giữa', async () => {
+    await takeBreak();
+    await sendAt('13:14');
+    expect(mockSend).not.toHaveBeenCalled();
+    await Promise.all([sendAt('13:15'), sendAt('13:15')]);
+    await sendAt('13:16');
+    await sendAt('13:25');
+    await sendAt('13:30');
+    expect(mockSend.mock.calls.map(c => c[2].title)).toEqual([
+      'Còn 15 phút nghỉ · 13:30', 'Còn 5 phút nghỉ · 13:30', 'Đã hết 120 phút nghỉ',
+    ]);
+    expect(new Set(mockSend.mock.calls.map(c => c[2].tag)).size).toBe(3);
+  });
+  it('điều chỉnh giờ ra qua API dời cả mốc nghỉ và bỏ lịch cũ', async () => {
+    const { early } = await takeBreak();
+    clock('12:05');
+    const result = await api('/admin/attendance/emp', { as: 'adm', method: 'PUT', data: {
+      assignmentId: early.id, checkIn: early.startsAt, checkOut: instant(day, '11:40'),
+      expected: { checkIn: early.startsAt, checkOut: instant(day, '11:30') }, reason: 'Đối chiếu lại giờ nghỉ.',
+    } });
+    expect(result.status).toBe(200);
+    expect(await db.get('notificationBreaks/' + early.id)).toMatchObject({ dueAt: instant(day, '13:40') });
+    await sendAt('13:15');
+    expect(mockSend).not.toHaveBeenCalled();
+    await sendAt('13:25');
+    expect(mockSend.mock.calls[0][2].title).toBe('Còn 15 phút nghỉ · 13:40');
+  });
+  it('không gửi nhắc nghỉ khi tắt cấu hình hoặc khi nhân viên vừa chấm vào trước lúc gửi', async () => {
+    const { middle } = await takeBreak();
+    db.data.set('notificationConfig/main', { ...defaultNotificationConfig, enabled: false });
+    await sendAt('13:15');
+    db.data.delete('notificationConfig/main');
+    const original = db.getMany.bind(db);
+    const spy = vi.spyOn(db, 'getMany').mockImplementation(async paths => {
+      if (paths.includes('notificationConfig/main') && !paths.some(p => p.startsWith('notificationJobs/'))) {
+        db.data.set('attendance/' + middle.id, calculate(middle, instant(day, '13:25'), null));
+      }
+      return original(paths);
+    });
+    await sendAt('13:25');
+    spy.mockRestore();
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(await db.query('notificationJobs')).toHaveLength(1);
+  });
+  it('bỏ nhắc khi đổi ca, nghỉ phép, đã vào ca hoặc đã sửa giờ chấm ra', async () => {
+    const { early, middle } = await takeBreak();
+    db.data.delete('shiftAssignments/' + middle.id);
+    await sendAt('13:15');
+    db.data.set('shiftAssignments/' + middle.id, middle);
+    db.data.set('notificationDaysOff/emp~' + day, { status: 'approved' });
+    await sendAt('13:16');
+    db.data.delete('notificationDaysOff/emp~' + day);
+    db.data.set('attendance/' + early.id, calculate(early, early.startsAt, instant(day, '11:31')));
+    await sendAt('13:25');
+    db.data.set('attendance/' + early.id, calculate(early, early.startsAt, instant(day, '11:30')));
+    clock('13:26');
+    expect((await finish(await makeChallenge('in'))).status).toBe(200);
+    await sendAt('13:30');
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+  it('xác nhận đăng ký push theo đúng trình duyệt và không tự bật lại sau khi tắt', async () => {
+    const settings = await (await api('/notifications/settings')).json();
+    expect(settings.subscriptionDigest).toBe(await digest(installation + '|' + subscription.endpoint));
+    expect((await (await api('/notifications/settings', { proof: null })).json()).subscriptionDigest).toBeNull();
+    const sync = (syncFor: string) => api('/notifications/subscription', { method: 'PUT', data: { installation, subscription, syncFor } });
+    expect((await sync('someone')).status).toBe(409);
+    expect((await sync(employee.id)).status).toBe(200);
+    db.data.set('notificationPreferences/emp', { enabled: false, inApp: true, tone: 'fun' });
+    expect((await sync(employee.id)).status).toBe(409);
+  });
   it('chống trùng khi nhiều lượt Cron chạy đồng thời và đổi mẫu sau đó', async () => {
     await Promise.all([sendAt('07:50'), sendAt('07:50')]);
     await sendAt('07:51');
@@ -565,6 +647,8 @@ describe('Thông báo nhắc chấm công', () => {
     await sendAt('08:15');
     expect(mockSend).toHaveBeenCalledTimes(3);
     expect(new Set(mockSend.mock.calls.map(args => args[2].title)).size).toBe(3);
+    expect(mockSend.mock.calls[0][2].title).toContain('08:00');
+    expect(mockSend.mock.calls[1][2].message).not.toBe(mockSend.mock.calls[2][2].message);
     expect(await db.query<NotificationLog>('notificationLogs')).toHaveLength(3);
   });
   it('đọc giờ nhắc do admin chỉnh và bỏ qua khi đã chấm hoặc đang nghỉ phép', async () => {

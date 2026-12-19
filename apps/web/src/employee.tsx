@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Fingerprint, LogOut, ShieldCheck, Smartphone, Wifi, X } from 'lucide-react';
 import '@fontsource/nunito/latin-600.css';
 import '@fontsource/nunito/latin-700.css';
@@ -12,6 +12,9 @@ import { employeePasswordMin, passwordMax } from '../../../packages/shared/accou
 import { dayOffset, duration, flexibleBreakWarning, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
 import { errorText, type Client, UIError } from './client';
 import { adjustmentFields, adjustmentInput } from './adjustment-form';
+import { ShiftReminder } from './shift-reminder';
+import { syncBrowserPush } from './notification-client';
+import type { NotificationSettings } from '../../../packages/shared/notifications';
 import { CompletedWorkNotification, NotificationControls } from './notifications';
 import { attendanceView, employeeShiftStatus } from './attendance-view';
 import { Status, statusFor } from './overview';
@@ -22,15 +25,14 @@ interface Props {
   refresh(): void; refreshing: boolean; navigate(page: string): void; open(content: ModalContent): void; notify(message: string, error?: boolean): void;
   theme: string; setTheme(theme: string): void;
 }
-function useServerClock(server: string) {
-  const [time, setTime] = useState(() => Date.parse(server));
+function useServerClock(offset: number) {
+  const [time, setTime] = useState(() => offset + performance.now());
   useEffect(() => {
-    const ref = performance.now();
-    const update = () => setTime(Date.parse(server) + performance.now() - ref);
+    const update = () => setTime(offset + performance.now());
     update();
     const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
-  }, [server]);
+  }, [offset]);
   return time;
 }
 function shiftHours(shift: Assignment) {
@@ -115,14 +117,16 @@ export function ShiftList({ shifts, today, ready, onAdjust }: {
     </li>
   ))}</ul>;
 }
-function Home({ client, session, home, online, navigate, refresh, refreshing, open }: Props) {
+function Home({ client, session, home, online, navigate, refresh, refreshing, open, settings, clockOffset }: Props & {
+  settings?: NotificationSettings; clockOffset: number;
+}) {
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<(() => Promise<Attendance>)>();
   const [recorded, setRecorded] = useState<{ row: Attendance; snapshot: EmployeeHome }>();
   const [success, setSuccess] = useState<Attendance>();
   const [error, setError] = useState('');
   const inProgress = useRef(false);
-  const clock = useServerClock(session.now);
+  const clock = useServerClock(clockOffset);
   const local = recorded?.snapshot === home ? recorded?.row : undefined;
   const now = new Date(Math.max(clock, local ? Date.parse(local.checkOut ?? local.checkIn) : 0)).toISOString();
   const visibleHome = home && local ? { ...home, records: [...home.records.filter(row => row.id !== local.id), local] } : home;
@@ -202,6 +206,8 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
         <p>{longDate(now)}</p><p className="employee-wish">Chúc bạn một ngày làm việc vui vẻ!</p></div>
       <Mascot mood={shifts.length ? 'wave' : 'rest'} />
     </header>
+    {visibleHome && <ShiftReminder home={visibleHome} view={state} now={now} settings={settings}
+      blocked={blocked} busy={busy} confirming={Boolean(confirmation)} punch={() => void recordTime()} />}
     <div className="employee-day-basics">
       <section className="card employee-clock-card" aria-label="Đồng hồ">
         <span><Clock3 size={17} aria-hidden="true" /> Giờ Việt Nam</span>
@@ -506,9 +512,26 @@ function LeavePage({ client, open, online, refresh, refreshing, session }: Props
 }
 
 export function EmployeePage(props: Props) {
+  const { session: { deviceAccess, user, now }, client, page } = props;
+  const [settings, setSettings] = useState<NotificationSettings>();
+  const synced = useRef<string | undefined>(undefined);
+  const clockOffset = useMemo(() => Date.parse(now) - performance.now(), [now]);
+  useEffect(() => {
+    if (!deviceAccess || (page !== 'home' && synced.current === user.id)) return;
+    let alive = true;
+    void client.call<NotificationSettings>('/notifications/settings').then(async settings => {
+      if (!alive) return;
+      setSettings(settings);
+      if (!client.demo && synced.current !== user.id && settings.preferences.enabled) {
+        await syncBrowserPush(client.call, user.id, settings);
+      }
+      if (alive) synced.current = user.id;
+    }).catch(() => { /* Push must never block attendance. */ });
+    return () => { alive = false; };
+  }, [client, deviceAccess, user.id, now, page]);
   if (props.page === 'profile') return <Profile {...props} />;
   if (!props.session.deviceAccess || props.page === 'myDevice') return <MyDevice {...props} />;
   if (props.page === 'leave') return <LeavePage {...props} />;
   if (props.page === 'history') return <HistoryPage {...props} />;
-  return <Home {...props} />;
+  return <Home {...props} settings={settings} clockOffset={clockOffset} />;
 }

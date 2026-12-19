@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { id } from '../../../packages/validation';
 import { notificationConfigForm, notificationContentForm, notificationPreferencesForm, notificationTemplateForm } from '../../../packages/validation/notifications';
 import { builtInTemplates, type NotificationLog } from '../../../packages/shared/notifications';
+import { digest } from './crypto';
 import { approved, proof } from './device';
 import { AppError, body, conflict, iso, must } from './http';
 import type { Actor } from './identity';
@@ -22,7 +23,19 @@ export const notificationRoutes = new Hono<Api>();
 
 notificationRoutes.get('/notifications/settings', async c => {
   const { db, actor } = c.var;
-  return c.json({ preferences: await notificationPreferences(db, actor.user.id), publicKey: webPushKey(c.env) });
+  const [preferences, config] = await Promise.all([notificationPreferences(db, actor.user.id), notificationConfig(db)]);
+  let subscriptionDigest: string | null = null;
+  if (actor.user.role === 'employee' && preferences.enabled && actor.user.activeDeviceId) {
+    const binding = await proof(c.env, c.req.raw.headers);
+    if (binding?.deviceId === actor.user.activeDeviceId) {
+      const device = await approved(db, actor.user, binding);
+      const row = await db.get<StoredSubscription>(notificationSubscriptionPath(actor.user.id, device.id));
+      if (row?.userId === actor.user.id && (!row.expirationTime || row.expirationTime > Date.now())) {
+        subscriptionDigest = await digest(row.installation + '|' + row.endpoint);
+      }
+    }
+  }
+  return c.json({ preferences, config, subscriptionDigest, publicKey: webPushKey(c.env) });
 });
 notificationRoutes.put('/notifications/preferences', async c => {
   const input = await body(c, notificationPreferencesForm);
@@ -40,6 +53,9 @@ notificationRoutes.put('/notifications/subscription', async c => {
   const { db, actor } = c.var;
   await db.transaction(async tx => {
     const user = await currentActor(tx, actor);
+    if (input.syncFor && (user.role !== 'employee' || user.id !== input.syncFor || !(await notificationPreferences(tx, user.id)).enabled)) {
+      throw conflict('Trạng thái nhận thông báo đã thay đổi.');
+    }
     const key = user.role === 'admin' ? input.installation : (await approved(tx, user, binding)).id;
     const row: StoredSubscription = { ...input.subscription, userId: user.id, installation: input.installation, savedAt: iso() };
     tx.set(notificationSubscriptionPath(user.id, key), row);

@@ -13,6 +13,7 @@ export function allowedPushEndpoint(value: string) {
     || host.endsWith('.notify.windows.com');
 }
 export const pushSubscriptionForm = notificationInstall.extend({
+  syncFor: z.string().min(1).max(128).optional(),
   subscription: z.object({
     endpoint: z.string().max(2048).refine(allowedPushEndpoint),
     expirationTime: z.number().int().positive().nullable(),
