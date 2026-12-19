@@ -13,6 +13,8 @@ import { errorText, loadClient, type Client, UIError } from './client';
 import { Avatar, Brand, Loading, Modal, Notice, queryDays, rangeFor, Toast, type ModalContent } from './ui';
 import type { AdminSnapshot, EmployeeHome, NetworkPageData, Session } from '../../../packages/types';
 
+import { EmployeeInbox } from './inbox';
+
 const loadAdminPage = () => import('./admin');
 const loadNetworks = () => import('./networks');
 function PageLoadError() {
@@ -276,11 +278,13 @@ function App() {
               <span className="crumb-root">Quản trị</span><span className="crumb-slash">/</span><b>{label}</b></> : <Brand />}
           </div>
           <div className="top-actions">
-            {demoMode && <button className="demo-chip" onClick={demoSwitch} title={admin ? 'Mở góc nhìn nhân viên' : 'Mở góc nhìn quản trị'}><span /> <span>Chế độ demo</span><ArrowLeftRight size={14} /></button>}
+            {demoMode && <button className="demo-chip" aria-label="Chế độ demo" onClick={demoSwitch} title={admin ? 'Mở góc nhìn nhân viên' : 'Mở góc nhìn quản trị'}><span /> <span>Chế độ demo</span><ArrowLeftRight size={14} /></button>}
             <button className="icon-button theme-toggle" aria-label="Đổi giao diện sáng tối" title="Đổi giao diện"
               onClick={() => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')}>
               <Sun className="sun-icon" size={18} /><Moon className="moon-icon" size={18} />
             </button>
+            {!admin && !restricted && <EmployeeInbox key={session.user.id} client={client} home={home} now={session.now}
+              openHome={() => navigate('home')} />}
             <button className="icon-button top-refresh" aria-label="Làm mới dữ liệu" title="Làm mới dữ liệu" disabled={loading} onClick={refresh}><RefreshCw size={18} className={loading ? 'spin' : ''} /></button>
             <div className="user-control">
               <button className="user-button" onClick={() => setAccount(x => !x)} aria-expanded={account} aria-label="Menu tài khoản">

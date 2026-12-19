@@ -1,7 +1,10 @@
 import type { NotificationSettings, NotificationTemplate } from '../../../packages/shared/notifications';
 import { UIError, type Call } from './client';
 
+import { taskBadge } from './notification-effects';
+
 const installationKey = 'ws:notification-installation';
+
 function installationId(create = false) {
   try {
     const prior = localStorage.getItem(installationKey);
@@ -73,6 +76,7 @@ export async function disableBrowserPush(call: Call) {
   await Promise.all([local, installation ? call('/notifications/subscription', 'DELETE', { installation }) : undefined]);
 }
 export async function disconnectBrowserPush(call: Call) {
+  void taskBadge(false);
   if (!installationId()) return;
   let timeout = 0;
   try {

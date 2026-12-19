@@ -4,6 +4,7 @@ import {
   notificationGroups, reminderRules, type NotificationConfig, type NotificationGroup, type NotificationLog,
   type NotificationPreferences, type NotificationSettings, type NotificationTemplate,
 } from '../../../packages/shared/notifications';
+import { inboxChanged, playChime, unlockSound, vibrate } from './notification-effects';
 import type { Client } from './client';
 import { errorText } from './client';
 import { browserRegistration, disableBrowserPush, enableBrowserPush, pushSupported, pushMatches, sendBrowserTest } from './notification-client';
@@ -87,6 +88,22 @@ export function NotificationControls({ client, notify, administrator = false, pr
             const inApp = event.target.checked;
             void perform(() => update({ ...settings.preferences, inApp }));
           }} /> Lời chúc hoàn thành trong app</label>
+        <label className="check-field"><input type="checkbox" disabled={busy} checked={!!settings.preferences.chime}
+          onChange={event => {
+            const chime = event.target.checked;
+            if (chime) unlockSound();
+            void perform(() => update({ ...settings.preferences, chime }));
+          }} /> Chuông nhẹ khi đang mở WorkSync</label>
+        <label className="check-field"><input type="checkbox" disabled={busy} checked={!!settings.preferences.vibration}
+          onChange={event => {
+            const vibration = event.target.checked;
+            void perform(() => update({ ...settings.preferences, vibration }));
+          }} /> Rung khi có lời nhắc trên thiết bị hỗ trợ</label>
+        <div className="notification-actions">
+          <button className="button" onClick={() => { if (!playChime(true)) notify('Trình duyệt chưa cho phép phát âm thanh.', true); }}>Nghe thử</button>
+          <button className="button" onClick={() => { if (!vibrate()) notify('Thiết bị hoặc trình duyệt chưa hỗ trợ rung.', true); }}>Rung thử</button>
+        </div>
+        <p>Khi WorkSync chạy nền, âm thanh và rung phụ thuộc vào cài đặt thông báo của thiết bị.</p>
         <label className="field">Phong cách thông báo<select disabled={busy} value={settings.preferences.tone}
           onChange={event => {
             const tone = event.target.value === 'serious' ? 'serious' : 'fun';
@@ -112,6 +129,7 @@ export function NotificationControls({ client, notify, administrator = false, pr
             await sendBrowserTest(client.call, preview);
             notify('Dịch vụ push đã nhận thông báo thử.');
           }
+          if (!administrator) inboxChanged();
           onTest?.();
         }, () => { onTest?.(); void checkPermission().catch(() => {}); })}>Gửi thông báo thử</button>
       </div>
@@ -130,7 +148,10 @@ export function CompletedWorkNotification({ client, now }: { client: Client; now
   useEffect(() => {
     let alive = true;
     void client.call<{ template: NotificationTemplate; date: string } | null>('/employee/notifications/completed').then(result => {
-      if (alive) setCompleted(result);
+      if (alive) {
+        setCompleted(result);
+        if (result) inboxChanged();
+      }
     }).catch(() => { if (alive) setCompleted(null); });
     return () => { alive = false; };
   }, [client, now]);

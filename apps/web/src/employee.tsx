@@ -12,6 +12,7 @@ import { employeePasswordMin, passwordMax } from '../../../packages/shared/accou
 import { dayOffset, duration, flexibleBreakWarning, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
 import { errorText, type Client, UIError } from './client';
 import { adjustmentFields, adjustmentInput } from './adjustment-form';
+import { taskBadge, unlockSound } from './notification-effects';
 import { ShiftReminder } from './shift-reminder';
 import { syncBrowserPush } from './notification-client';
 import type { NotificationSettings } from '../../../packages/shared/notifications';
@@ -178,6 +179,7 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
       }
       const record = confirmation ? await confirmation() : await (await client.preparePunch(action))();
       setRecorded({ row: record, snapshot: home });
+      void taskBadge(false);
       setSuccess(record);
       setConfirmation(undefined);
       refresh();
@@ -514,6 +516,15 @@ function LeavePage({ client, open, online, refresh, refreshing, session }: Props
 export function EmployeePage(props: Props) {
   const { session: { deviceAccess, user, now }, client, page } = props;
   const [settings, setSettings] = useState<NotificationSettings>();
+  useEffect(() => {
+    if (!settings?.preferences.chime || !deviceAccess) return;
+    window.addEventListener('pointerdown', unlockSound);
+    window.addEventListener('keydown', unlockSound);
+    return () => {
+      window.removeEventListener('pointerdown', unlockSound);
+      window.removeEventListener('keydown', unlockSound);
+    };
+  }, [settings?.preferences.chime, deviceAccess]);
   const synced = useRef<string | undefined>(undefined);
   const clockOffset = useMemo(() => Date.parse(now) - performance.now(), [now]);
   useEffect(() => {

@@ -21,7 +21,7 @@ export const pushSubscriptionForm = notificationInstall.extend({
   }).strict(),
 });
 export interface StoredSubscription extends PushSubscription { userId: string; installation: string; savedAt: string }
-export interface PushContent { title: string; message: string; tag: string }
+export interface PushContent { reminder?: boolean; chime?: boolean; vibration?: boolean; title: string; message: string; tag: string }
 export interface PushResult { accepted: boolean; expired?: boolean; retryAfter?: number; detail: string }
 export const webPushKey = (env: Env) => env.WEB_PUSH_PUBLIC_KEY && env.WEB_PUSH_PRIVATE_KEY && env.WEB_PUSH_SUBJECT
   ? env.WEB_PUSH_PUBLIC_KEY : null;

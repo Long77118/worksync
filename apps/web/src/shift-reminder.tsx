@@ -1,6 +1,8 @@
+import { useEffect, useRef } from 'react';
+import { playChime, vibrate } from './notification-effects';
 import { Bell, Coffee } from 'lucide-react';
 import { assignmentKey, flexibleBreakMinutes, MINUTE } from '../../../packages/shared/attendance';
-import { breakState, localHour } from '../../../packages/shared/reminders';
+import { breakRules, breakState, localHour } from '../../../packages/shared/reminders';
 import type { NotificationSettings } from '../../../packages/shared/notifications';
 import type { EmployeeHome } from '../../../packages/types';
 import type { attendanceView } from './attendance-view';
@@ -21,6 +23,21 @@ function countdown(ms: number) {
   const seconds = Math.ceil(Math.max(0, ms) / 1000);
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
     .map(n => String(n).padStart(2, '0')).join(':');
+}
+
+// Use the existing server clock. A new mount or returning from a suspended tab must stay quiet.
+function LocalCue({ settings, epoch, times }: { settings: NotificationSettings; epoch: number; times: number[] }) {
+  const last = useRef(epoch);
+  useEffect(() => {
+    const before = last.current;
+    last.current = epoch;
+    const prefs = settings.preferences;
+    if (prefs.enabled || epoch - before > 3000 || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    if (!times.some(time => before < time && time <= epoch)) return;
+    if (prefs.chime) playChime();
+    if (prefs.vibration) vibrate();
+  }, [settings, epoch, times]);
+  return null;
 }
 
 export function ShiftReminder({ settings, home, view, now, blocked, busy, confirming, punch }: Props) {
@@ -46,6 +63,7 @@ export function ShiftReminder({ settings, home, view, now, blocked, busy, confir
           <strong role="status">{left <= 0 ? 'Đã hết giờ nghỉ' : left <= 10 * MINUTE ? 'Sắp hết giờ nghỉ' : fun ? 'Nghỉ một chút nha!' : 'Đang nghỉ giữa ca'}</strong>
           <time role="timer" aria-label="Thời gian nghỉ còn lại">{countdown(left)}</time>
         </div>
+        <LocalCue settings={settings} epoch={epoch} times={breakRules.map(rule => pause.deadline - rule.minutes * MINUTE)} />
         <progress aria-label="Số phút đã nghỉ" value={Math.min(flexibleBreakMinutes, elapsed)} max={flexibleBreakMinutes}/>
         <div className="reminder-line">
           <p>Đã nghỉ {elapsed}/{flexibleBreakMinutes} phút<br />Quay lại lúc <b>{localHour(pause.deadline)}</b>
@@ -62,16 +80,19 @@ export function ShiftReminder({ settings, home, view, now, blocked, busy, confir
   const at = leaving ? item.shift.endsAt : item.shift.startsAt;
   const delta = Date.parse(at) - epoch;
   const offsets = settings.config.offsets;
-  if (delta > (leaving ? offsets.endBefore : offsets.startBefore) * MINUTE) return null;
+  const times = (leaving ? [-offsets.endBefore, offsets.endFirst, offsets.endSecond]
+    : [-offsets.startBefore, offsets.startFirst, offsets.startSecond]).map(offset => Date.parse(at) + offset * MINUTE);
+  const cue = <LocalCue settings={settings} epoch={epoch} times={times} />;
+  if (epoch < times[0]) return <>{cue}</>;
   const late = -delta >= (leaving ? offsets.endFirst : offsets.startFirst) * MINUTE;
   const heading = delta > 0 ? (leaving ? 'Sắp tan ca' : 'Sắp vào ca')
     : leaving ? 'Bạn chưa chấm ra' : 'Bạn chưa chấm vào';
-  return <section className="shift-reminder" data-level={late ? 'late' : delta > 0 ? 'rest' : 'soon'} aria-label="Nhắc chấm công">
+  return <>{cue}<section className="shift-reminder" data-level={late ? 'late' : delta > 0 ? 'rest' : 'soon'} aria-label="Nhắc chấm công">
     <div className="reminder-heading"><Bell size={19} aria-hidden="true" /><strong role="status">{heading} · {localHour(at)}</strong></div>
     <div className="reminder-line">
       <p>{item.shift.name}{delta > 0 ? ' · Còn ' + Math.ceil(delta / MINUTE) + ' phút'
         : ' · ' + (fun ? 'Nhớ điểm danh nha!' : 'Vui lòng xác nhận giờ công.')}</p>
       {(!leaving || delta <= 0) && button(leaving ? 'Chấm ra ngay' : 'Chấm vào ngay')}
     </div>
-  </section>;
+  </section></>;
 }

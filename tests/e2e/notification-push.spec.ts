@@ -18,19 +18,25 @@ test('Chromium hiển thị push khi mở, ở nền và đóng tab WorkSync', a
   const registrationId = await registration;
   const title = 'Thông báo thử WorkSync';
   const deliver = (session: CDPSession, tag: string) => session.send('ServiceWorker.deliverPushMessage', {
-    origin, registrationId, data: JSON.stringify({ title, message: tag, tag }),
+    origin, registrationId, data: JSON.stringify({ title, message: tag, tag, reminder: true, vibration: true, chime: true }),
   });
   async function expectNotification(tab: Page, tag: string) {
     await tab.waitForFunction(async content => {
       const registration = await navigator.serviceWorker.ready;
       const notifications = await registration.getNotifications({ tag: content.tag });
-      return notifications.some(row => row.title === content.title && row.body === content.tag);
+      return notifications.some(row => row.title === content.title && row.body === content.tag
+        && (content.tag !== 'foreground' || row.silent === true));
     }, { title, tag }, { timeout: 8000 });
   }
 
   await page.bringToFront();
+  await page.getByRole('button', { name: 'Chế độ demo' }).click();
+  await page.getByRole('button', { name: 'Hồ sơ', exact: true }).click();
+  await page.getByRole('checkbox', { name: /Chuông nhẹ/ }).check();
+  await page.waitForFunction(() => document.hasFocus());
   await deliver(cdp, 'foreground');
   await expectNotification(page, 'foreground');
+
   await control.bringToFront();
   await deliver(cdp, 'background');
   await expectNotification(page, 'background');

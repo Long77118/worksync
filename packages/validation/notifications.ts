@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 const tone = z.enum(['fun', 'serious']);
 const offset = z.number().int().min(1).max(120);
-export const notificationPreferencesForm = z.object({ reminders: z.boolean().optional(), enabled: z.boolean(), inApp: z.boolean(), tone }).strict();
+export const notificationPreferencesForm = z.object({ chime: z.boolean().optional(), vibration: z.boolean().optional(), reminders: z.boolean().optional(), enabled: z.boolean(), inApp: z.boolean(), tone }).strict();
 export const notificationConfigForm = z.object({
   enabled: z.boolean(),
   offsets: z.object({ startBefore: offset, startFirst: offset, startSecond: offset, endBefore: offset, endFirst: offset, endSecond: offset }).strict(),

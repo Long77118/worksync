@@ -52,6 +52,12 @@ WorkSync gửi **Web Push** đã mã hóa bằng VAPID từ Cloudflare Worker đ
 4. Giữ chỉ mục một trường cho `shiftAssignments.startsAt`, `shiftAssignments.endsAt`, `notificationJobs.nextAt` và `notificationLogs.at`. Firestore Standard tạo các chỉ mục này theo mặc định. Nếu đã miễn chỉ mục cho các trường này hoặc dùng Enterprise, tạo chỉ mục tương đương trước khi chạy. Dọn dữ liệu sử dụng thêm `notificationJobs.dueAt`, `notificationJobs.at` và `notificationHistory.updatedAt`. [Chỉ mục Firestore](https://firebase.google.com/docs/firestore/query-data/index-overview)
 5. Quản trị viên mở **Thông báo** để chỉnh sáu mốc gửi, quản lý kho mẫu và thử gửi đến trình duyệt hiện tại. Nhân viên dùng thiết bị đã duyệt, mở **Hồ sơ → Thông báo**, rồi bật nhắc chấm công để cấp quyền. Trên iOS/iPadOS 16.4 trở lên, thêm WorkSync vào Màn hình chính và mở từ biểu tượng đã thêm trước khi cấp quyền. [Web Push trên iPhone và iPad](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)
 
+### Hộp thư và tín hiệu nhắc ca
+
+- Chuông trên thanh trên cùng của nhân viên mở hộp thư riêng trên thiết bị đã duyệt. Hộp thư ghi nhận nhắc ca, xác nhận chấm công, lời chúc và thông báo thử từ khi triển khai. Dữ liệu trong `notificationInbox` và mốc đọc tất cả trong `notificationReadThrough` được dọn sau 30 ngày. Hộp thư đồng bộ khi tải lại dữ liệu, mở chuông hoặc nhận push.
+- Số trên chuông là số tin chưa đọc. Trên PWA đã cài có hỗ trợ, số 1 trên biểu tượng ứng dụng nhắc còn một lượt cần chấm. Đọc tin không chấm công và không xóa lượt này. Khi nhận push trong nền, biểu tượng có thể cập nhật trước khi mở lại ứng dụng để đối chiếu giờ chấm mới nhất.
+- Trong **Hồ sơ → Thông báo**, chuông nhẹ và rung đều mặc định tắt. Chạm vào ứng dụng để trình duyệt cho phép phát âm thanh. Khi tắt push, các tín hiệu dùng đồng hồ ở trang chủ đang mở. Khi chạy nền, hệ điều hành quyết định âm thanh và khả năng rung.
+
 ### Dữ liệu nghỉ và cách gửi
 
 - Ngày không có ca đã phân không phát sinh nhắc. Khi admin duyệt đơn nghỉ, API lưu `notificationDaysOff/{uid}~{YYYY-MM-DD}`, gỡ các ca chưa bắt đầu của ngày đó và tính lại lượt A/B. Ngày nghỉ được tính theo ngày bắt đầu ca ở múi giờ Việt Nam, nên ca đêm của ngày trước vẫn có thể chấm ra. Cron kiểm tra cả ngày bắt đầu ca và ngày gửi. Dữ liệu cũ chỉ có trường `status: approved` vẫn được nhận diện theo khóa bản ghi.

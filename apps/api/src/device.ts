@@ -14,6 +14,8 @@ import { saveAttendance, audit, currentActor, defaultSettings, requireSeparateWo
 import { matchNetwork, networkPolicy, requireWorkNetwork } from './network';
 import type { Database, Reader, Transaction } from './store';
 import { eq } from './store';
+import { addInbox } from './inbox';
+import { localHour } from '../../../packages/shared/reminders';
 import { notificationSubscriptionPath } from './notification-push';
 
 const devicePath = (deviceId: string) => 'devices/' + deviceId;
@@ -343,6 +345,10 @@ export async function punch(env: Env, db: Database, actor: Actor, binding: Proof
       }
     }
     saveAttendance(tx, record, challenge.kind === 'in');
+    addInbox(tx, user.id, now, { kind: 'receipt', assignmentId: shift.id,
+      title: challenge.kind === 'in' ? 'Đã chấm vào ca' : 'Đã chấm ra ca',
+      message: shift.name + ' · ' + localHour(now),
+    });
     tx.set(credentialPath(stored.id), { ...stored, counter: verified.newCounter });
     tx.set(challengePath(challenge.id), { ...challenge, usedAt: now, assertionHash, result: record });
     audit(tx, user.id, 'attendance.' + challenge.kind, record.id, network.id, now);

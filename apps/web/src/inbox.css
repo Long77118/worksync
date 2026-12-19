@@ -1,0 +1,33 @@
+.inbox-bell { position:relative; }
+.inbox-bell span {
+  position:absolute; top:0; right:-3px; min-width:18px; padding:0 4px; border-radius:20px;
+  color:white; background:#b43149; box-shadow:0 0 0 2px var(--surface);
+  font-size:11px; line-height:18px; font-weight:800;
+}
+dialog.employee-inbox {
+  margin:auto; padding:0; width:min(460px,94vw); max-width:none; border:0; border-radius:22px;
+  background:var(--surface); color:var(--ink); box-shadow:0 16px 60px #23172033;
+  font-size:14px; text-align:left; white-space:normal; max-height:85dvh;
+}
+.employee-inbox::backdrop { background:#1c172454; }
+.inbox-content { display:flex; flex-direction:column; gap:4px; max-height:84dvh; padding:18px 14px 12px; }
+.inbox-head,.inbox-task,.inbox-read { display:flex; align-items:center; gap:6px; flex:none; }
+.inbox-head { justify-content:space-between; margin:0 4px 8px; }
+.inbox-head h2 { font-size:21px; margin:0; }
+.inbox-head small,.inbox-list time { color:var(--muted); font-size:12px; }
+.inbox-task { background:var(--wait-surface,var(--tint)); color:var(--wait-ink,var(--accent)); border-radius:12px; padding:12px; flex-wrap:wrap; font-size:13px; }
+.inbox-task b { margin-left:auto; }
+.inbox-read { align-self:flex-end; padding:0 6px; }
+.inbox-list { list-style:none; margin:0; padding:0; overflow:auto; overscroll-behavior:contain; }
+.inbox-list li { display:flex; gap:10px; padding:14px 10px; border-radius:14px; margin-bottom:5px; overflow-wrap:anywhere; }
+.inbox-list li[data-unread=true] { background:var(--tint); }
+.inbox-list li[data-unread=true] strong::after { content:''; display:inline-block; margin:0 0 2px 7px; width:7px; height:7px; background:var(--accent); border-radius:50%; }
+.inbox-symbol { color:var(--accent); background:var(--surface); border:1px solid var(--line); border-radius:50%; display:grid; place-items:center; flex:none; width:34px; height:34px; }
+.inbox-list p,.inbox-empty { margin:4px 0; line-height:1.45; color:var(--muted); }
+.inbox-list .link-button { font-size:12px; margin-left:10px; text-decoration:underline; }
+.inbox-empty { padding:20px 12px; text-align:center; }
+@media (max-width:520px) {
+  .app-employee .demo-chip span { display:none; }
+  .app-employee .top-actions { gap:2px; flex:none; }
+  .app-employee .top-actions .icon-button { width:34px; }
+}

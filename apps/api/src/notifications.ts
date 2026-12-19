@@ -9,6 +9,7 @@ import {
 import type { Device, Env } from './models';
 import { digest } from './crypto';
 import { iso } from './http';
+import { addInbox } from './inbox';
 import { between, lt, type Database, type Reader, type Transaction } from './store';
 import { notificationSubscriptionPath, sendWebPush, webPushKey, type PushResult, type StoredSubscription } from './notification-push';
 import { leaveApproved, leavePath, type LeaveStatus } from './approved-leave';
@@ -36,7 +37,7 @@ interface Job extends Candidate {
   state: 'sending' | 'retry' | 'done'; attempt: number; nextAt?: string; template: NotificationTemplate;
 }
 interface Completed { template: NotificationTemplate }
-interface Delivery { job: Job; subscription: StoredSubscription; subscriptionPath: string; ttl: number }
+interface Delivery { inApp: boolean; chime?: boolean; vibration?: boolean; job: Job; subscription: StoredSubscription; subscriptionPath: string; ttl: number }
 type DeliveryResult = PushResult & { skipped?: boolean };
 const timestamp = (ms: number) => new Date(ms).toISOString();
 const dueTime = (anchor: string, rule: ReminderRule, config: NotificationConfig) =>
@@ -150,7 +151,14 @@ function writeJobLog(tx: Transaction, job: Job, now: string, outcome: Notificati
     kind: 'reminder', attempt: job.attempt, outcome, detail });
 }
 
-async function claimDeliveries(db: Database, candidates: Candidate[], templates: NotificationTemplate[], now: string) {
+function archiveReminder(tx: Transaction, job: Job, at: string) {
+  addInbox(tx, job.userId, at, {
+    title: job.template.title, message: job.template.message, assignmentId: job.assignmentId,
+    kind: job.ruleId.startsWith('end') ? 'out' : 'in',
+  });
+}
+
+async function claimDeliveries(db: Database, candidates: Candidate[], templates: NotificationTemplate[], now: string, canPush: boolean) {
   const epoch = Date.parse(now);
   const today = workDate(now);
   return db.transaction(async tx => {
@@ -169,6 +177,7 @@ async function claimDeliveries(db: Database, candidates: Candidate[], templates:
     }));
     const histories = new Map<string, Usage[]>();
     const deliveries: Delivery[] = [];
+    let archived = 0;
     for (const candidate of pending) {
       const previous = docs<Job>(jobPath(candidate.id));
       if (previous?.state === 'sending') {
@@ -176,16 +185,17 @@ async function claimDeliveries(db: Database, candidates: Candidate[], templates:
         writeJobLog(tx, previous, now, 'failed', 'delivery_unconfirmed');
         continue;
       }
-      if (deliveries.length >= maxSends) continue;
+      if (deliveries.length + archived >= maxSends) continue;
       const plan = reminderPlan(candidate, docs<Assignment>(assignmentPath(candidate.assignmentId)), docs, config, now);
       const user = docs<User>(userPath(candidate.userId));
-      const prefs = docs<NotificationPreferences>(notificationPreferencePath(candidate.userId));
+      const prefs = { ...defaultNotificationPreferences, ...docs<NotificationPreferences>(notificationPreferencePath(candidate.userId)) };
       const key = user?.activeDeviceId ? notificationSubscriptionPath(user.id, user.activeDeviceId) : '';
       const subscription = devices<StoredSubscription>(key);
       const device = user?.activeDeviceId ? devices<Device>(devicePath(user.activeDeviceId)) : null;
       const scheduledAt = plan?.scheduledAt ?? 0;
       if (!config.enabled || !plan
-        || !active(user) || !prefs?.enabled || !subscription || subscription.userId !== user.id || device?.state !== 'active' || device.userId !== user.id
+        || !active(user) || device?.state !== 'active' || device.userId !== user.id
+        || ((!canPush || !prefs.enabled || subscription?.userId !== user.id) && prefs.reminders === false)
         || leaveApproved(docs<LeaveStatus>(leavePath(user.id, candidate.date))) || leaveApproved(docs<LeaveStatus>(leavePath(user.id, today)))
         || scheduledAt > epoch || scheduledAt + retryWindow <= epoch) {
         if (previous) tx.set(jobPath(previous.id), { ...previous, state: 'done', nextAt: undefined });
@@ -205,8 +215,14 @@ async function claimDeliveries(db: Database, candidates: Candidate[], templates:
       if (chosen) histories.set(user.id, chosen.recent);
       const job: Job = { ...candidate, dueAt: timestamp(scheduledAt), state: 'sending', nextAt: timestamp(epoch + unresolvedWindow),
         template, attempt: (previous?.attempt ?? 0) + 1 };
+      if (!canPush || !prefs.enabled || !subscription || subscription.userId !== user.id) {
+        tx.set(jobPath(job.id), { ...job, state: 'done', nextAt: undefined }, !previous);
+        archiveReminder(tx, job, now);
+        archived++;
+        continue;
+      }
       tx.set(jobPath(job.id), job, !previous);
-      deliveries.push({ job, subscription, subscriptionPath: key, ttl: Math.ceil((scheduledAt + retryWindow - epoch) / 1000) });
+      deliveries.push({ job, inApp: prefs.reminders !== false, chime: prefs.chime, vibration: prefs.vibration, subscription, subscriptionPath: key, ttl: Math.ceil((scheduledAt + retryWindow - epoch) / 1000) });
     }
     for (const [uid, recent] of histories) tx.set(historyPath(uid), { id: uid, recent, updatedAt: now });
     return deliveries;
@@ -227,6 +243,7 @@ async function finishDeliveries(db: Database, attempts: { delivery: Delivery; re
       const retryAt = Date.parse(now) + (result.retryAfter ?? 0) * 1000;
       const retry = !result.accepted && result.retryAfter !== undefined && job.attempt < 3 && retryAt < Date.parse(job.dueAt) + retryWindow;
       tx.set(jobPath(job.id), { ...job, state: retry ? 'retry' : 'done', nextAt: retry ? timestamp(retryAt) : undefined });
+      if (!result.skipped && !retry && (result.accepted || delivery.inApp)) archiveReminder(tx, job, now);
       if (!result.skipped) writeJobLog(tx, job, now, result.accepted ? 'accepted' : retry ? 'retry' : 'failed', result.detail);
     }
   });
@@ -254,7 +271,6 @@ async function eligibleToSend(db: Reader, deliveries: Delivery[], now: string) {
 }
 
 export async function runNotifications(db: Database, env: Env, now = iso(), send = sendWebPush, clock = iso) {
-  if (!webPushKey(env)) return;
   const config = await notificationConfig(db);
   const [retries, due] = await Promise.all([
     db.query<Job>('notificationJobs', { filters: [{ field: 'nextAt', op: 'LESS_THAN_OR_EQUAL', value: now }],
@@ -264,7 +280,7 @@ export async function runNotifications(db: Database, env: Env, now = iso(), send
   const candidates = [...new Map([...retries, ...due].map(row => [row.id, row])).values()];
   if (!candidates.length) return;
   const templates = config.enabled ? await notificationTemplates(db) : [];
-  const deliveries = await claimDeliveries(db, candidates, templates, clock());
+  const deliveries = await claimDeliveries(db, candidates, templates, clock(), Boolean(webPushKey(env)));
   const attempts: { delivery: Delivery; result: DeliveryResult }[] = [];
   for (let i = 0; i < deliveries.length; i += 4) {
     const batch = deliveries.slice(i, i + 4);
@@ -276,7 +292,10 @@ export async function runNotifications(db: Database, env: Env, now = iso(), send
       const ttl = Math.min(delivery.ttl, Math.ceil((Date.parse(job.dueAt) + retryWindow - epoch) / 1000));
       const title = job.ruleId.startsWith('break')
         ? breakTitle(Date.parse(job.anchor) + flexibleBreakMinutes * MINUTE, epoch) : job.template.title;
-      const result = ttl > 0 ? await send(env, subscription, { title, message: job.template.message, tag: job.id }, ttl)
+      job.template = { ...job.template, title };
+      const result = ttl > 0 ? await send(env, subscription, {
+        title, message: job.template.message, tag: job.id, reminder: true, chime: delivery.chime, vibration: delivery.vibration,
+      }, ttl)
         : { accepted: false, detail: 'stale' };
       return { delivery, result };
     })));
@@ -300,6 +319,7 @@ export async function completedNotification(db: Database, uid: string, assignmen
     const history = docs<{ recent: Usage[] }>(historyPath(uid))?.recent ?? [];
     const chosen = chooseNotification(await notificationTemplates(tx), 'completed', prefs.tone, history, now);
     if (!chosen) return null;
+    if (!existing) addInbox(tx, uid, now, { kind: 'completed', title: chosen.template.title, message: chosen.template.message });
     tx.set(jobPath(id), { id, template: chosen.template, at: now }, !existing);
     tx.set(historyPath(uid), { id: uid, recent: chosen.recent, updatedAt: now });
     return { template: chosen.template, date: day };
@@ -309,6 +329,7 @@ export async function completedNotification(db: Database, uid: string, assignmen
 export async function cleanupNotifications(db: Database, now = iso(), maxBatches = 4) {
   const cutoff = (days: number) => timestamp(Date.parse(now) - days * 24 * 60 * MINUTE);
   for (const [collection, field, before] of [
+    ['notificationInbox', 'at', cutoff(30)], ['notificationReadThrough', 'at', cutoff(30)],
     ['notificationBreaks', 'dueAt', cutoff(1)], ['notificationJobs', 'dueAt', cutoff(14)], ['notificationJobs', 'at', cutoff(14)],
     ['notificationHistory', 'updatedAt', cutoff(14)], ['notificationLogs', 'at', cutoff(90)],
   ]) {
@@ -330,13 +351,17 @@ export async function cleanupNotifications(db: Database, now = iso(), maxBatches
   }
 }
 
-export async function testNotification(db: Database, env: Env, path: string, subscription: StoredSubscription, template: Pick<NotificationTemplate, 'title' | 'message'>) {
+export async function testNotification(db: Database, env: Env, path: string, subscription: StoredSubscription, template: Pick<NotificationTemplate, 'title' | 'message'>, employee: boolean) {
   const id = crypto.randomUUID();
-  const result = await sendWebPush(env, subscription, { ...template, tag: id }, 60);
+  const prefs = await notificationPreferences(db, subscription.userId);
+  const result = await sendWebPush(env, subscription, { ...template, tag: id, chime: prefs.chime, vibration: prefs.vibration }, 60);
   const at = iso();
   await db.transaction(async tx => {
     const saved = result.expired ? await tx.get<StoredSubscription>(path) : null;
     if (saved?.savedAt === subscription.savedAt && saved.endpoint === subscription.endpoint) tx.delete(path);
+    if (result.accepted && employee) {
+      addInbox(tx, subscription.userId, at, { kind: 'test', title: template.title, message: template.message });
+    }
     recordPush(tx, { id, userId: subscription.userId, at, title: template.title, kind: 'test', attempt: 1,
       outcome: result.accepted ? 'accepted' : 'failed', detail: result.detail });
   });

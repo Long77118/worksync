@@ -1,4 +1,6 @@
 import { Hono } from 'hono';
+import { z } from 'zod';
+import { inbox, readInbox } from './inbox';
 import { id } from '../../../packages/validation';
 import { notificationConfigForm, notificationContentForm, notificationPreferencesForm, notificationTemplateForm } from '../../../packages/validation/notifications';
 import { builtInTemplates, type NotificationLog } from '../../../packages/shared/notifications';
@@ -87,11 +89,33 @@ notificationRoutes.post('/notifications/test', async c => {
   if (subscription?.installation !== installation || subscription.userId !== user.id) {
     throw conflict('Hãy bật quyền thông báo trên thiết bị hiện tại trước.');
   }
-  const result = await testNotification(db, c.env, path, subscription, content ?? testContent);
+  const result = await testNotification(db, c.env, path, subscription, content ?? testContent, user.role === 'employee');
   if (!result.accepted) throw new AppError(503, 'PUSH_FAILED', result.expired
     ? 'Quyền đăng ký này đã hết hạn. Hãy bật lại thông báo trên thiết bị.' : 'Chưa gửi được thông báo thử. Vui lòng thử lại.');
   return c.json({ ok: true });
 });
+const readForm = z.union([
+  z.object({ id: z.string().regex(/^\d{13}_[0-9a-f-]{36}$/) }).strict(),
+  z.object({ through: z.iso.datetime({ precision: 3 }) }).strict(),
+]);
+
+notificationRoutes.get('/employee/notifications/inbox', async c => {
+  const { db, actor } = c.var;
+  await approved(db, actor.user, await proof(c.env, c.req.raw.headers));
+  return c.json(await inbox(db, actor.user.id, iso()));
+});
+notificationRoutes.put('/employee/notifications/read', async c => {
+  const { db, actor } = c.var;
+  const input = await body(c, readForm);
+  const binding = await proof(c.env, c.req.raw.headers);
+  await db.transaction(async tx => {
+    const user = await currentActor(tx, actor);
+    await approved(tx, user, binding);
+    await readInbox(tx, user.id, input, iso());
+  });
+  return c.json({ ok: true });
+});
+
 notificationRoutes.get('/employee/notifications/completed', async c => {
   const { db, actor } = c.var;
   const now = iso();

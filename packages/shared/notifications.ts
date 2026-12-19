@@ -33,7 +33,7 @@ export interface NotificationConfig {
 export const defaultNotificationConfig: NotificationConfig = {
   enabled: true, offsets: { startBefore: 10, startFirst: 5, startSecond: 15, endBefore: 5, endFirst: 10, endSecond: 30 },
 };
-export interface NotificationPreferences { reminders?: boolean; enabled: boolean; tone: NotificationTone; inApp: boolean }
+export interface NotificationPreferences { chime?: boolean; vibration?: boolean; reminders?: boolean; enabled: boolean; tone: NotificationTone; inApp: boolean }
 export const defaultNotificationPreferences: NotificationPreferences = { enabled: false, tone: 'fun', inApp: true, reminders: true };
 export interface NotificationSettings {
   config?: NotificationConfig;

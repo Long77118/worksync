@@ -558,6 +558,52 @@ describe('Thông báo nhắc chấm công', () => {
     db.data.set(path, { ...subscription, installation, userId: employee.id, savedAt: now } satisfies StoredSubscription);
     db.data.set('notificationPreferences/emp', { enabled: true, inApp: true, tone: 'fun' });
   });
+  const inboxRoute = '/employee/notifications/inbox';
+  const readRoute = '/employee/notifications/read';
+  const feed = async () => (await (await api(inboxRoute)).json()) as import('../../packages/shared/inbox').Inbox;
+  it('chỉ thiết bị đã duyệt được truy cập hộp thư cá nhân, không thể chọn tài khoản khác', async () => {
+    await sendAt('07:50');
+    const snapshot = await feed();
+    expect(snapshot.items).toHaveLength(1);
+    expect(snapshot.items[0]).toMatchObject({ read: false, kind: 'in', assignmentId: assignment.id });
+    expect((await api(inboxRoute, { as: 'adm' })).status).toBe(403);
+    expect((await api(inboxRoute, { proof: null })).status).toBe(403);
+    const read = (data: object) => api(readRoute, { method: 'PUT', data });
+    const id = snapshot.items[0].id;
+    expect((await api(readRoute, { proof: null, method: 'PUT', data: { id } })).status).toBe(403);
+    expect((await read({ userId: 'adm', id })).status).toBe(400);
+    expect((await read({ id: id.slice(0, 14) + crypto.randomUUID() })).status).toBe(409);
+    expect((await read({ id })).status).toBe(200);
+    expect((await feed()).items[0].read).toBe(true);
+  });
+  it('đọc hết theo thời điểm mở hộp thư, giữ tin mới và không lặp biên nhận khi gửi lại', async () => {
+    await Promise.all([sendAt('07:50'), sendAt('07:50')]);
+    const first = await feed();
+    await sendAt('08:05');
+    expect((await api(readRoute, { method: 'PUT', data: { through: first.now } })).status).toBe(200);
+    expect((await feed()).items.map(row => row.read)).toEqual([false, true]);
+    clock('08:06');
+    const challenge = await makeChallenge();
+    expect((await finish(challenge)).status).toBe(200);
+    await finish(challenge);
+    expect((await feed()).items.map(row => row.kind)).toEqual(['receipt', 'in', 'in']);
+    vi.setSystemTime(Date.now() + 31 * 86400000);
+    expect((await feed()).items).toEqual([]);
+  });
+  it('giữ nhắc trong app khi thiếu push, tôn trọng tùy chọn và gửi tín hiệu cho thiết bị', async () => {
+    db.data.delete(path);
+    await sendAt('07:50');
+    await sendAt('07:51');
+    expect(mockSend).not.toHaveBeenCalled();
+    expect((await feed()).items).toHaveLength(1);
+    db.data.set('notificationPreferences/emp', { enabled: false, reminders: false, tone: 'serious' });
+    await sendAt('08:05');
+    expect((await feed()).items).toHaveLength(1);
+    db.data.set(path, { ...subscription, installation, userId: employee.id, savedAt: now });
+    db.data.set('notificationPreferences/emp', { enabled: true, chime: true, vibration: true, tone: 'fun' });
+    await sendAt('08:15');
+    expect(mockSend.mock.calls[0][2]).toMatchObject({ reminder: true, chime: true, vibration: true });
+  });
   async function takeBreak() {
     const early = assignmentFor({ id: 'early', name: 'Sáng', start: '07:00', end: '11:00', graceMinutes: 0,
       flex: { action: 'out', from: '07:00', to: '11:00', byPunch: true } }, employee.id, day);
