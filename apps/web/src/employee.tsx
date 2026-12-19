@@ -131,11 +131,30 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
   const shift = state?.current?.shift;
   useEffect(() => { setConfirmation(undefined); }, [action, shift?.id, online, session.now]);
   useEffect(() => {
+    const connection = (navigator as Navigator & { connection?: EventTarget }).connection;
+    let timer: number | undefined;
     const recheck = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine && !inProgress.current && !confirmation) refresh();
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (document.visibilityState === 'visible' && navigator.onLine && !inProgress.current && !confirmation) refresh();
+      }, 400);
     };
+    // Browsers can report speed changes as well as network switches.
+    let lastChange = -Infinity;
+    const onChange = () => {
+      if (performance.now() - lastChange < 3000) return;
+      lastChange = performance.now();
+      recheck();
+    };
+    connection?.addEventListener('change', onChange);
+    window.addEventListener('focus', recheck);
     document.addEventListener('visibilitychange', recheck);
-    return () => document.removeEventListener('visibilitychange', recheck);
+    return () => {
+      window.clearTimeout(timer);
+      connection?.removeEventListener('change', onChange);
+      window.removeEventListener('focus', recheck);
+      document.removeEventListener('visibilitychange', recheck);
+    };
   }, [confirmation, refresh]);
   if (!state) return <Loading />;
   const { current, next, shifts, missing, receipt, completedMinutes, between } = state;
@@ -160,7 +179,7 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
       refresh();
     } catch (error) {
       setError(punchError(error));
-      if (confirmation || (error instanceof UIError && error.code === 'NETWORK_REQUIRED')) {
+      if (confirmation || (error instanceof UIError && ['NETWORK_REQUIRED', 'DEVICE_REQUIRED', 'NETWORK_SOURCE'].includes(error.code))) {
         setConfirmation(undefined);
         refresh();
       }
@@ -190,12 +209,12 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
       </section>
       <section className="employee-trust" aria-label="Trạng thái chấm công">
         <span className={blocked ? 'employee-chip employee-chip-wait' : 'employee-chip'}><Wifi size={16} aria-hidden="true" />
-          {blocked ? 'Mạng chưa xác minh' : 'Wi-Fi công ty'}</span>
+          {blocked ? 'Mạng chưa xác minh' : session.networkName ?? 'Mạng đã duyệt'}</span>
         <span className="employee-chip"><ShieldCheck size={16} aria-hidden="true" /> Thiết bị đã duyệt</span>
       </section>
     </div>
     {blocked && <div className="attendance-connection" role="status"><Wifi size={19} aria-hidden="true" /><div>
-      <p>{!online ? 'Mất Internet. WorkSync chưa thể xác thực chấm công.' : 'Bạn chưa ở Wi-Fi công ty. Hãy kết nối Wi-Fi công ty, tắt 4G rồi bấm Kiểm tra lại.'}</p>
+      <p>{!online ? 'Mất Internet. WorkSync chưa thể xác thực chấm công.' : 'IP hiện tại chưa nằm trong dải được phép. Hãy kiểm tra Wi-Fi, tắt dữ liệu di động rồi bấm Kiểm tra lại.'}</p>
       {online && session.sourceIp && <p>IP hiện tại <code>{session.sourceIp}</code>. Bạn có thể gửi IP này cho quản trị viên.</p>}
       <button className="link-button" type="button" onClick={refresh} disabled={!online || refreshing}>
         {refreshing ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
@@ -405,7 +424,7 @@ function MyDevice({ session, client, open, refresh, refreshing, online, notify }
         : pending ? <Notice>{device?.state === 'pending'
           ? 'Yêu cầu đã gửi. Sau khi quản trị viên duyệt, hãy kiểm tra lại trạng thái để chấm công.'
           : 'Tài khoản đã có yêu cầu chờ duyệt. Hãy mở lại WorkSync trên trình duyệt đã gửi yêu cầu hoặc liên hệ quản trị viên nếu cần hủy.'}</Notice>
-        : unapprovedBrowser ? <Notice>Trình duyệt này chưa được duyệt để chấm công. Hãy mở WorkSync bằng trình duyệt hoặc biểu tượng trên Màn hình chính đã dùng để đăng ký.</Notice>
+        : unapprovedBrowser ? <Notice>{session.deviceIssue === 'binding_missing' ? 'Không tìm thấy mã liên kết trên trình duyệt này.' : 'Mã liên kết không còn khớp thiết bị đã duyệt.'} Hãy mở đúng trình duyệt hoặc biểu tượng WorkSync đã đăng ký, cho phép lưu dữ liệu trang web rồi kiểm tra lại. Nếu mất liên kết, hãy yêu cầu quản trị viên duyệt lại.</Notice>
         : <p>Đăng ký trình duyệt này và xác minh passkey. Quản trị viên sẽ duyệt trước khi bạn chấm công.</p>}
       {(savedEnrollment || !session.deviceAccess) && <div className="notification-actions">
         {savedEnrollment ? <button className="button primary" disabled={!online || recovering} onClick={() => void recover()}>
@@ -416,6 +435,7 @@ function MyDevice({ session, client, open, refresh, refreshing, online, notify }
               <button className="button primary" disabled={!online || refreshing} onClick={reverify}>Xác minh lại bằng passkey</button>
               <button className="button" disabled={!online || refreshing} onClick={refresh}>Kiểm tra lại trạng thái</button>
             </>}
+            {unapprovedBrowser && <button className="button" disabled={!online || refreshing} onClick={refresh}>Kiểm tra lại liên kết</button>}
             <button className={session.hasApprovedDevice ? 'button' : 'button primary'} disabled={!online || refreshing} onClick={enroll}>
               {enrollLabel} <ArrowRight size={16} /></button>
           </>}
@@ -423,7 +443,7 @@ function MyDevice({ session, client, open, refresh, refreshing, online, notify }
       <details className="notification-guides"><summary>Thông tin passkey và quyền riêng tư</summary>
         {device?.createdAt && <p>Đăng ký ngày {dd(device.createdAt)}</p>}
         {device?.credentialType === 'multiDevice' && <p>Passkey có thể đồng bộ giữa các thiết bị. Bạn chấm công bằng trình duyệt đã được duyệt.</p>}
-        <p>WorkSync lưu mã liên kết trình duyệt và khóa công khai của passkey. Tín hiệu trình duyệt được băm và xóa sau 90 ngày không sử dụng. Thiết bị xử lý mã PIN hoặc sinh trắc học.</p>
+        <p>WorkSync lưu mã liên kết trình duyệt và khóa công khai của passkey. Tín hiệu trình duyệt được băm và xóa sau 90 ngày kể từ lần ghi nhận cuối. Thiết bị xử lý mã PIN hoặc sinh trắc học.</p>
       </details>
     </section>
   </>;

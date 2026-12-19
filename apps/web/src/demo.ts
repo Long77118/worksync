@@ -2,7 +2,7 @@ import {
   adjustmentBaseVersion, adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentStartsAt, calculate, chooseAction, dayOffset, flexSlot, instant, matchesAttendanceTimes, missedCheckouts, overlapsAssignment,
   monthDates, recordsWithMissingOut, requestedTimesFit, workedOverlap, workDate, workDates,
 } from '../../../packages/shared/attendance';
-import { canonicalCidr, matchNetwork, replacementNetworkCidr } from '../../../packages/shared/network';
+import { canonicalCidr, matchNetwork, needsAdditionalRange, replacementNetworkCidr } from '../../../packages/shared/network';
 import { checkedRotationPreview, legacyRotationIssue, lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon, scheduleActiveOn, scheduleShiftIds, slotOverrideKey, usesFlexibleBreak, validFlexibleBreakSchedule } from '../../../packages/shared/rotations';
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, LeaveRequest, MonthlyTimesheet, Network, NetworkPageData, Role, ScheduleConfig, Session, Shift, ShiftRotation, User,
@@ -437,11 +437,14 @@ export function demoClient(): Client {
         if (parsed.data.expectedCidr !== cidr) {
           throw new UIError('Kết nối đã đổi sang dải IP khác. Hãy đóng hộp thoại và kiểm tra lại IP trước khi cập nhật.');
         }
+        const add = needsAdditionalRange(existing.cidr, cidr);
+        if (add !== Boolean(parsed.data.add)) throw new UIError('Hãy kiểm tra lại IP và thêm riêng nếu cần để giữ nguyên dải đang dùng.');
+        if (add && data.networks.length >= 100) throw new UIError('Đã đạt giới hạn 100 mạng làm việc.');
         if (cidr === existing.cidr) return { network: existing, changed: false } as T;
         if (existing.enabled && duplicate(cidr)) throw new UIError('Mạng này đã có trong danh sách được phép.');
-        const row = { ...existing, cidr, updatedAt };
-        data.networks = data.networks.map(n => n.id === id ? row : n);
-        addAudit('network.updated', row.id, row.name + ' ' + existing.cidr + ' → ' + row.cidr);
+        const row = { ...existing, id: add ? createId() : existing.id, cidr, updatedAt };
+        data.networks = add ? [...data.networks, row] : data.networks.map(n => n.id === id ? row : n);
+        addAudit('network.updated', row.id, row.name + ' ' + (add ? '' : existing.cidr + ' → ') + row.cidr);
         return { network: row, changed: true } as T;
       }
       if (method === 'DELETE' && existing) {

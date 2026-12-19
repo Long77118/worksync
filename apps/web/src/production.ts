@@ -4,11 +4,11 @@ import {
   onAuthStateChanged, reauthenticateWithCredential, sendPasswordResetEmail, signInWithEmailAndPassword, signOut, updatePassword,
 } from '@firebase/auth';
 import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
-import type { Attendance } from '../../../packages/types';
+import type { Attendance, Session } from '../../../packages/types';
 import { employeeAuthEmail, isEmployeeAuthEmail, normalizePhone } from '../../../packages/shared/accounts';
 import { type Call, type Client, UIError } from './client';
 import { disconnectBrowserPush } from './notification-client';
-import { finishEnrollment, getEnrollment, saveEnrollment } from './device-enrollment';
+import { finishEnrollment, getEnrollment, pendingBindingKey, saveEnrollment } from './device-enrollment';
 
 const config = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY, authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
@@ -28,9 +28,28 @@ function fingerprint() {
   return signal;
 }
 
-function readBinding(uid: string): Binding | undefined {
+let retrySignalAt = 0;
+async function optionalFingerprint() {
+  if (Date.now() < retrySignalAt) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const raw = localStorage.getItem('ws:device:' + uid);
+    const value = await Promise.race([
+      fingerprint().catch(() => undefined),
+      new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 750); }),
+    ]);
+    if (!value) {
+      retrySignalAt = Date.now() + 60_000;
+      signal = undefined;
+    }
+    return value;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function readBinding(key: string): Binding | undefined {
+  try {
+    const raw = localStorage.getItem(key);
     const value = raw ? JSON.parse(raw) as Binding | null : null;
     return value && typeof value.deviceId === 'string' && typeof value.proof === 'string' ? value : undefined;
   } catch { return undefined; }
@@ -68,16 +87,17 @@ export function firebaseClient(): Client {
     if (!user) throw new UIError('Bạn cần đăng nhập lại.', 'SIGN_IN');
     return user;
   };
-  const call: Call = async <T>(path: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET', data?: object) => {
+  const request = async <T>(path: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE', data?: object, candidate?: Binding) => {
     if (!navigator.onLine) throw new UIError('Mất kết nối Internet. Không thể xác thực chấm công.', 'OFFLINE');
     const user = signed();
-    const stored = readBinding(user.uid);
-    const headers = new Headers({ Authorization: 'Bearer ' + await idToken(user) });
+    const stored = candidate ?? readBinding('ws:device:' + user.uid);
+    const [token, visitorId] = await Promise.all([idToken(user), stored ? optionalFingerprint() : undefined]);
+    const headers = new Headers({ Authorization: 'Bearer ' + token });
     if (data) headers.set('Content-Type', 'application/json');
     if (stored) {
       headers.set('X-Device-ID', stored.deviceId);
       headers.set('X-Device-Proof', stored.proof);
-      headers.set('X-Device-Fingerprint', await fingerprint());
+      if (visitorId) headers.set('X-Device-Fingerprint', visitorId);
     }
     const response = await fetch(origin + '/v1' + path, {
       method, headers, body: data ? JSON.stringify(data) : undefined, cache: 'no-store',
@@ -91,6 +111,31 @@ export function firebaseClient(): Client {
       throw new UIError('Kết nối với máy chủ WorkSync bị gián đoạn. Vui lòng thử lại.', 'NETWORK');
     }) as Promise<T>;
   };
+  const call: Call = async <T>(path: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE' = 'GET', data?: object) => {
+    if (method !== 'GET' || !['/session', '/session?view=networks'].includes(path)) return request<T>(path, method, data);
+    const { uid } = signed();
+    const key = pendingBindingKey(uid);
+    const pending = readBinding(key);
+    if (!pending) return request<T>(path, method);
+    const activeKey = 'ws:device:' + uid;
+    const active = readBinding(activeKey);
+    if (active) {
+      const current = await request<T & Session>(path, method, undefined, active);
+      if (current.deviceAccess) return current;
+      if (signed().uid !== uid) throw new UIError('Tài khoản đã thay đổi.', 'SIGN_IN');
+    }
+    const next = await request<T & Session>(path, method, undefined, pending);
+    if (next.deviceAccess && next.device?.id === pending.deviceId && next.device.state === 'active' && next.user.id === uid) {
+      if (signed().uid !== uid || readBinding(key)?.proof !== pending.proof || readBinding(activeKey)?.proof !== active?.proof) {
+        throw new UIError('Liên kết vừa thay đổi. Vui lòng tải lại.');
+      }
+      try {
+        localStorage.setItem(activeKey, JSON.stringify(pending));
+        localStorage.removeItem(key);
+      } catch { throw new UIError('Hãy cho phép lưu dữ liệu trang web rồi kiểm tra lại thiết bị.'); }
+    }
+    return next;
+  };
   return {
     demo: false, configured,
     watch: callback => {
@@ -103,6 +148,7 @@ export function firebaseClient(): Client {
       const phone = normalizePhone(value);
       if (!phone && (!value.includes('@') || isEmployeeAuthEmail(value))) throw new UIError('Hãy nhập số điện thoại hoặc email đã đăng ký.');
       signal = undefined;
+      retrySignalAt = 0;
       await signInWithEmailAndPassword(needed(), phone ? await employeeAuthEmail(phone) : value, password);
     },
     signOut: async () => {

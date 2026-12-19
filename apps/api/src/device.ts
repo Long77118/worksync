@@ -24,32 +24,29 @@ const fingerprintUntil = (now: string) => new Date(Date.parse(now) + 90 * 864000
 export const deviceView = ({ id, userId, label, state, createdAt, credentialType, backedUp, collision }: Device): DeviceView =>
   ({ id, userId, label, state, createdAt, credentialType, backedUp, collision });
 
-export interface Proof { deviceId: string; secretHash: string; fingerprintHash: string }
+export interface Proof { deviceId: string; secretHash: string; fingerprintHash?: string }
 export async function proof(env: Env, headers: Headers): Promise<Proof | null> {
   const did = id.safeParse(headers.get('X-Device-ID'));
   const token = deviceSecret.safeParse(headers.get('X-Device-Proof'));
+  if (!did.success || !token.success) return null;
   const fp = fingerprint.safeParse(headers.get('X-Device-Fingerprint'));
-  if (!did.success || !token.success || !fp.success) return null;
-  return { deviceId: did.data, secretHash: await hmac(env, 'device', token.data), fingerprintHash: await hmac(env, 'fingerprint', fp.data) };
+  const [secretHash, fingerprintHash] = await Promise.all([
+    hmac(env, 'device', token.data), fp.success ? hmac(env, 'fingerprint', fp.data) : undefined,
+  ]);
+  return { deviceId: did.data, secretHash, fingerprintHash };
 }
 function matchesBinding(device: Device | null, user: User, proof: Proof): device is Device {
   return Boolean(device && device.id === proof.deviceId && device.userId === user.id && equalHash(device.secretHash, proof.secretHash));
 }
-export function browserState(device: Device | null, user: User, proof: Proof | null, now: string) {
-  if (!proof || !matchesBinding(device, user, proof)) return 'device_required';
-  if (device.fingerprintHash && (device.fingerprintUntil ?? '') > now && !equalHash(device.fingerprintHash, proof.fingerprintHash)) return 'fingerprint_changed';
-  return null;
+function signalChanged(device: Device, fp: string) {
+  return Boolean(device.fingerprintHash && !equalHash(device.fingerprintHash, fp));
 }
-async function linkedDevice(db: Reader, user: User, binding: Proof | null) {
-  const device = user.activeDeviceId ? await db.get<Device>(devicePath(user.activeDeviceId)) : null;
+export async function approved(db: Reader, user: User, binding: Proof | null) {
+  const device = binding && user.activeDeviceId === binding.deviceId
+    ? await db.get<Device>(devicePath(binding.deviceId)) : null;
   if (!binding || !matchesBinding(device, user, binding) || device.state !== 'active') {
     throw new AppError(403, 'DEVICE_REQUIRED', 'Thiết bị hiện tại cần được quản trị viên duyệt.');
   }
-  return device;
-}
-export async function approved(db: Reader, user: User, binding: Proof | null, now = iso()) {
-  const device = await linkedDevice(db, user, binding);
-  if (browserState(device, user, binding, now)) throw new AppError(403, 'DEVICE_REQUIRED', 'Thiết bị hiện tại cần được quản trị viên duyệt.');
   return device;
 }
 export async function session(db: Reader, user: User, binding: Proof | null, source: string | null, policy = networkPolicy(db)): Promise<Session> {
@@ -58,10 +55,8 @@ export async function session(db: Reader, user: User, binding: Proof | null, sou
     binding ? db.get<Device>(devicePath(binding.deviceId)) : Promise.resolve(null),
     db.get<Settings>(settingsPath), policy,
   ]);
-  const issue = browserState(device, user, binding, now);
   const known = binding && matchesBinding(device, user, binding) ? device : null;
-  const linkedToActive = known?.state === 'active' && known.id === user.activeDeviceId;
-  const access = user.role === 'admin' || Boolean(linkedToActive && !issue);
+  const access = user.role === 'admin' || (known?.state === 'active' && known.id === user.activeDeviceId);
   const bindingIssue = user.activeDeviceId || user.pendingDeviceId
     ? binding ? 'binding_invalid' : 'binding_missing'
     : 'device_required';
@@ -73,7 +68,7 @@ export async function session(db: Reader, user: User, binding: Proof | null, sou
     networkAllowed: Boolean(network), networkName: network?.name ?? null,
     sourceIp: access ? source : null,
     workplaceName: work?.workplaceName ?? defaultSettings.workplaceName,
-    deviceIssue: access ? undefined : linkedToActive && issue === 'fingerprint_changed' ? issue : known ? 'device_required' : bindingIssue,
+    deviceIssue: access ? undefined : known ? 'device_required' : bindingIssue,
   };
 }
 const expires = () => new Date(Date.now() + 120_000).toISOString();
@@ -230,12 +225,30 @@ async function verifyDevicePasskey(env: Env, device: Device, stored: Credential,
   }
   return verified.authenticationInfo;
 }
+
+// Call only after verifying the passkey inside the transaction.
+async function recordDeviceSignal(tx: Transaction, device: Device, backedUp: boolean, fp: string | undefined, now: string) {
+  const changed = fp ? signalChanged(device, fp) : false;
+  const scan = fp && !device.collision && (changed || !device.fingerprintHash || (device.fingerprintUntil ?? '') <= now);
+  const matches = scan ? await tx.query<Device>('devices', { filters: [eq('fingerprintHash', fp)] }) : [];
+  const collision = device.collision || matches.some(other => other.userId !== device.userId && (other.fingerprintUntil ?? '') > now);
+  if (fp || backedUp !== device.backedUp) {
+    tx.set(devicePath(device.id), {
+      ...device, backedUp, collision,
+      ...(fp ? { fingerprintHash: fp, fingerprintUntil: fingerprintUntil(now) } : {}),
+    });
+  }
+  if (changed) audit(tx, device.userId, 'device.fingerprint_refreshed', device.id, '', now);
+  if (collision && !device.collision) audit(tx, device.userId, 'device.collision_review', device.id, '', now);
+}
+
 export async function fingerprintOptions(env: Env, db: Database, actor: Actor, binding: Proof | null) {
   return db.transaction(async tx => {
     const user = await currentActor(tx, actor);
     if (user.role !== 'employee') throw denied('Xác minh thiết bị dành cho nhân viên.');
-    const device = await linkedDevice(tx, user, binding);
-    if (browserState(device, user, binding, iso()) !== 'fingerprint_changed') {
+    const device = await approved(tx, user, binding);
+    const fp = binding?.fingerprintHash;
+    if (!fp || (device.fingerprintUntil ?? '') <= iso() || !signalChanged(device, fp)) {
       throw conflict('Thiết bị đã được xác minh. Hãy kiểm tra lại trạng thái.');
     }
     const credential = await deviceCredential(tx, user, device);
@@ -246,7 +259,7 @@ export async function fingerprintOptions(env: Env, db: Database, actor: Actor, b
     const challengeId = crypto.randomUUID();
     const record: Challenge = {
       id: challengeId, userId: user.id, kind: 'refresh_fingerprint', value: options.challenge,
-      expiresAt: expires(), deviceId: device.id, fingerprintHash: must(binding).fingerprintHash,
+      expiresAt: expires(), deviceId: device.id, fingerprintHash: fp,
       previousFingerprintHash: device.fingerprintHash,
     };
     tx.set(challengePath(challengeId), record, true);
@@ -257,28 +270,22 @@ export async function refreshFingerprint(env: Env, db: Database, actor: Actor, b
   return db.transaction(async tx => {
     const user = await currentActor(tx, actor);
     if (user.role !== 'employee') throw denied('Xác minh thiết bị dành cho nhân viên.');
-    const device = await linkedDevice(tx, user, binding);
+    const device = await approved(tx, user, binding);
     const challenge = usable(await tx.get<Challenge>(challengePath(input.challengeId)), user.id, 'refresh_fingerprint');
     if (challenge.usedAt) throw conflict('Phiên xác minh này đã được sử dụng. Hãy kiểm tra lại trạng thái thiết bị.');
-    const fp = must(binding).fingerprintHash;
-    if (challenge.deviceId !== device.id || !challenge.fingerprintHash || !equalHash(challenge.fingerprintHash, fp)) {
+    const fp = binding?.fingerprintHash;
+    if (!fp || challenge.deviceId !== device.id || !challenge.fingerprintHash || !equalHash(challenge.fingerprintHash, fp)) {
       throw denied('Phiên xác minh không khớp trình duyệt. Hãy bắt đầu lại trên trình duyệt này.');
     }
     const now = iso();
-    if (challenge.previousFingerprintHash !== device.fingerprintHash || browserState(device, user, binding, now) !== 'fingerprint_changed') {
+    if (challenge.previousFingerprintHash !== device.fingerprintHash || (device.fingerprintUntil ?? '') <= now || !signalChanged(device, fp)) {
       throw conflict('Tín hiệu thiết bị vừa thay đổi. Hãy kiểm tra lại trạng thái.');
     }
     const credential = await deviceCredential(tx, user, device);
     const verified = await verifyDevicePasskey(env, device, credential, challenge.value, input.response, 'Không thể xác minh passkey của thiết bị. Vui lòng thử lại.');
-    const matches = await tx.query<Device>('devices', { filters: [eq('fingerprintHash', fp)] });
-    const collision = device.collision || matches.some(other => other.userId !== user.id && (other.fingerprintUntil ?? '') > now);
+    await recordDeviceSignal(tx, device, verified.credentialBackedUp, fp, now);
     tx.set(credentialPath(credential.id), { ...credential, counter: verified.newCounter });
-    tx.set(devicePath(device.id), {
-      ...device, fingerprintHash: fp, fingerprintUntil: fingerprintUntil(now), backedUp: verified.credentialBackedUp, collision,
-    });
     tx.set(challengePath(challenge.id), { ...challenge, usedAt: now, fingerprintHash: undefined, previousFingerprintHash: undefined });
-    audit(tx, user.id, 'device.fingerprint_refreshed', device.id, '', now);
-    if (collision && !device.collision) audit(tx, user.id, 'device.collision_review', device.id, '', now);
     return { ok: true };
   });
 }
@@ -287,7 +294,7 @@ export async function punchOptions(env: Env, db: Database, actor: Actor, binding
   return db.transaction(async tx => {
     const now = iso();
     const user = await currentActor(tx, actor);
-    const device = await approved(tx, user, binding, now);
+    const device = await approved(tx, user, binding);
     requireWorkNetwork(source, await networkPolicy(tx));
     const status = await workState(tx, user.id, now);
     if (status.action !== action || !status.currentAssignment) throw conflict('Ca làm hiện tại không hỗ trợ thao tác này.');
@@ -310,7 +317,7 @@ export async function punch(env: Env, db: Database, actor: Actor, binding: Proof
   return db.transaction(async tx => {
     const user = await currentActor(tx, actor);
     const now = iso();
-    const device = await approved(tx, user, binding, now);
+    const device = await approved(tx, user, binding);
     const network = requireWorkNetwork(source, await networkPolicy(tx));
     const challenge = usable(await tx.get<Challenge>(challengePath(input.challengeId)), user.id);
     if ((challenge.kind !== 'in' && challenge.kind !== 'out') || challenge.deviceId !== device.id) throw denied('Phiên xác minh không khớp thiết bị.');
@@ -328,10 +335,7 @@ export async function punch(env: Env, db: Database, actor: Actor, binding: Proof
     const previous = status.records.find(r => r.assignmentId === shift.id);
     const record = calculate(shift, challenge.kind === 'in' ? now : must(previous).checkIn, challenge.kind === 'out' ? now : null, previous?.adjusted);
     await requireSeparateWorkedTime(tx, record);
-    const fp = must(binding).fingerprintHash;
-    const updateSignal = !device.fingerprintHash || (device.fingerprintUntil ?? '') <= now;
-    const matches = updateSignal ? await tx.query<Device>('devices', { filters: [eq('fingerprintHash', fp)] }) : [];
-    const collision = device.collision || matches.some(x => x.userId !== user.id && (x.fingerprintUntil ?? '') > now);
+    await recordDeviceSignal(tx, device, verified.credentialBackedUp, binding?.fingerprintHash, now);
     if (challenge.kind === 'in') {
       for (const missed of missedCheckouts(status.records, shift, now)) {
         tx.set('attendance/' + missed.id, { ...missed, missingOut: true });
@@ -340,13 +344,8 @@ export async function punch(env: Env, db: Database, actor: Actor, binding: Proof
     }
     tx.set('attendance/' + record.id, record, challenge.kind === 'in');
     tx.set(credentialPath(stored.id), { ...stored, counter: verified.newCounter });
-    tx.set(devicePath(device.id), {
-      ...device, backedUp: verified.credentialBackedUp, collision,
-      fingerprintHash: fp, fingerprintUntil: fingerprintUntil(now),
-    });
     tx.set(challengePath(challenge.id), { ...challenge, usedAt: now, assertionHash, result: record });
     audit(tx, user.id, 'attendance.' + challenge.kind, record.id, network.id, now);
-    if (collision && !device.collision) audit(tx, user.id, 'device.collision_review', device.id);
     return { record, repeated: false };
   });
 }

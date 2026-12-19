@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Plus, Wifi } from 'lucide-react';
-import { canonicalCidr, matchNetwork } from '../../../packages/shared/network';
+import { canonicalCidr, matchNetwork, needsAdditionalRange } from '../../../packages/shared/network';
 import type { Network, NetworkIpPreview, NetworkPageData } from '../../../packages/types';
 import { deleteButton, EditSection, editButton, textField } from './admin-controls';
 import { errorText, type Client } from './client';
@@ -19,11 +19,17 @@ export function Networks({ client, data, open, notify }: {
   const current = probe?.snapshot === data ? probe : { ip: data.sourceIp, match: matchNetwork(data.sourceIp, data.networks) };
   const currentCidr = current.ip && canonicalCidr(current.ip, 64);
   const actors = new Map(data.actors.map(actor => [actor.id, actor.name]));
-  const change = (network?: Network, useCurrent = false) => open({
+  const groups = new Map<string, Network[]>();
+  for (const row of data.networks) {
+    const group = groups.get(row.name) ?? [];
+    group.push(row);
+    groups.set(row.name, group);
+  }
+  const change = (network?: Network, useCurrent = false, groupName?: string) => open({
     title: network ? 'Chỉnh sửa mạng' : useCurrent ? 'Đăng ký mạng hiện tại' : 'Thêm mạng làm việc',
     note: useCurrent ? 'Dải dự kiến ' + currentCidr + '. Hãy dùng kết nối bạn muốn cho phép. Máy chủ kiểm tra lại IP qua Cloudflare khi lưu.'
-      : 'Nhập IPv4, IPv6 công cộng hoặc một dải CIDR. Nếu mạng có cả IPv4 và IPv6, hãy kiểm tra và thêm từng dải.',
-    fields: [textField('name', 'Tên mạng', network?.name),
+      : 'IPv6 nhập riêng chỉ cho phép một IP (/128). Nhập rõ /64 nếu muốn duyệt cả dải. Mỗi dòng được duyệt riêng.',
+    fields: [textField('name', 'Tên mạng', network?.name ?? groupName),
       ...(!useCurrent ? [textField('cidr', 'IP hoặc CIDR', network?.cidr)] : []),
       { name: 'enabled', label: 'Cho phép chấm công từ mạng này', type: 'checkbox', value: network?.enabled ?? true }],
     run: async form => {
@@ -58,21 +64,21 @@ export function Networks({ client, data, open, notify }: {
         notify('Mạng ' + network.name + ' đã dùng dải IP hiện tại.');
         return;
       }
-      const familyChanged = network.cidr.includes(':') !== cidr.includes(':');
+      const add = needsAdditionalRange(network.cidr, cidr);
       open({
-        title: 'Cập nhật theo IP hiện tại',
-        submit: familyChanged ? 'Xác nhận đổi loại IP' : 'Cập nhật IP',
+        title: add ? 'Thêm IP vào mạng' : 'Cập nhật theo IP hiện tại',
+        submit: add ? 'Thêm và giữ IP cũ' : 'Cập nhật IP',
         success: 'Đã cập nhật IP cho ' + network.name + '.',
         fields: [],
-        note: 'Mạng ' + network.name + ' sẽ dùng IP của kết nối bạn đang mở WorkSync.',
+        note: add ? 'Thêm một dòng riêng cho ' + network.name + '.' : 'Thay dải IP đang lưu của ' + network.name + '. Thiết bị chỉ dùng dải cũ có thể mất quyền chấm công.',
         preview: () => <div className="network-ip-preview">
           <p>Đang lưu <code>{network.cidr}</code></p>
           <p>Dải IP mới <code>{cidr}</code></p>
-          {familyChanged && <Notice>Đang đổi giữa IPv4 và IPv6. Thiết bị chỉ có dải IP cũ có thể mất quyền chấm công qua mục này.</Notice>}
+          {add && <Notice>Dải cũ vẫn được giữ nguyên. Chỉ thêm khi đang dùng mạng làm việc.</Notice>}
           {!network.enabled && <Notice>Mạng này đang tắt.</Notice>}
         </div>,
         run: async () => {
-          await client.call(path, 'PUT', { expectedCidr: cidr, expectedUpdatedAt: network.updatedAt });
+          await client.call(path, 'PUT', { ...(add && { add }), expectedCidr: cidr, expectedUpdatedAt: network.updatedAt });
         },
       });
     } catch (error) { if (mounted.current) notify(errorText(error), true); }
@@ -86,15 +92,18 @@ export function Networks({ client, data, open, notify }: {
         <button className="button" disabled={checking || !currentCidr} onClick={() => change(undefined, true)}>Đăng ký IP hiện tại</button></div>
     </section>
     {!data.networks.some(n => n.enabled) && <Notice>Chưa có mạng làm việc đang bật. Nhân viên cần ít nhất một mạng được bật để chấm công.</Notice>}
-    <EditSection title="Danh sách mạng"><Table mobileCards headers={['Tên mạng', 'IP / CIDR', 'Trạng thái', 'Cập nhật', 'Thao tác']} rows={data.networks.map(n => ({
-      key: n.id, cells: [<b>{n.name}</b>, <code>{n.cidr}</code>, <Badge tone={n.enabled ? 'green' : 'gray'}>{n.enabled ? 'Đang bật' : 'Đã tắt'}</Badge>,
+    {[...groups].map(([name, rows]) => <EditSection key={name} title={name}
+      subtitle="Các dải cùng tên được nhóm để dễ quản lý. Mỗi thao tác chỉ áp dụng cho một dòng."
+      action={<button className="button button-sm" onClick={() => change(undefined, false, name)}>Thêm dải IP</button>}>
+      <Table mobileCards headers={['Loại', 'IP / CIDR', 'Trạng thái', 'Cập nhật', 'Thao tác']} rows={rows.map(n => ({
+      key: n.id, cells: [<b>{n.cidr.includes(':') ? 'IPv6' : 'IPv4'}</b>, <div><code>{n.cidr}</code>{n.cidr.endsWith('/128') && <p>Chỉ một địa chỉ IPv6</p>}</div>, <Badge tone={n.enabled ? 'green' : 'gray'}>{n.enabled ? 'Đang bật' : 'Đã tắt'}</Badge>,
         dd(n.updatedAt), <div className="inline-actions network-row-actions">
           <button className="button button-sm" disabled={checking} aria-label={'Cập nhật theo IP hiện tại cho ' + n.name}
             onClick={() => void updateFromConnection(n.id)}>Cập nhật theo IP hiện tại</button>
           {editButton('Sửa mạng ' + n.name, () => change(n))}
           {deleteButton('Xóa mạng ' + n.name, () => remove(n))}
         </div>],
-    }))} /></EditSection>
+    }))} /></EditSection>)}
     <EditSection title="Lịch sử thay đổi mạng"><Table mobileCards headers={['Thời gian', 'Người thao tác', 'Thay đổi']} rows={data.networkHistory.map(a => ({
       key: a.id, cells: [dd(a.at) + ' ' + hm(a.at), actors.get(a.actor) ?? a.actor, a.detail || 'Cập nhật cấu hình'],
     }))} /></EditSection>

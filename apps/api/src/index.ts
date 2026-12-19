@@ -30,7 +30,7 @@ import {
 } from '../../../packages/validation';
 import { z } from 'zod';
 
-type RequestTiming = { databaseReadyMs?: number; authMs?: number; d1Retries: number };
+type RequestTiming = { family?: string; deviceIssue?: string; networkAllowed?: boolean; rateScope?: string; databaseReadyMs?: number; authMs?: number; d1Retries: number };
 type Api = { Bindings: Env; Variables: { db: Database; actor: Actor; ip: string | null; timing?: RequestTiming } };
 type RequestContext = Context<Api>;
 const param = (c: RequestContext, name = 'id') => {
@@ -99,14 +99,18 @@ export function createApp(deps: Dependencies = { database, authenticate }) {
   } }));
   app.use('/v1/*', async (c, next) => {
     const ip = sourceIp(c.req.raw, c.env);
-    if (c.env.APP_ENV !== 'development' && !ip) throw denied('Không xác minh được kết nối Cloudflare.');
+    const timing = c.var.timing;
+    if (timing) timing.family = !ip ? 'unknown' : ip.includes(':') ? 'IPv6' : 'IPv4';
+    if (c.env.APP_ENV !== 'development' && !ip) throw new AppError(403, 'NETWORK_SOURCE', 'Không xác minh được IP nguồn qua Cloudflare. Vui lòng kiểm tra lại kết nối.');
     const token = /^Bearer ([A-Za-z0-9_.-]{30,10000})$/.exec(c.req.header('Authorization') ?? '')?.[1];
     if (!token) throw new AppError(401, 'SIGN_IN', 'Bạn cần đăng nhập.');
     if (c.env.WORKSYNC_DATA_MODE === 'maintenance') {
       throw new AppError(503, 'MAINTENANCE', 'WorkSync đang chuyển dữ liệu. Vui lòng thử lại sau.');
     }
-    if (!(await c.env.API_LIMIT.limit({ key: ip ?? 'local' })).success) throw new AppError(429, 'LIMIT', 'Quá nhiều yêu cầu. Vui lòng thử lại sau.');
-    const timing = c.var.timing;
+    if (!(await c.env.API_LIMIT.limit({ key: ip ?? 'local' })).success) {
+      if (timing) timing.rateScope = 'ip';
+      throw new AppError(429, 'LIMIT', 'Mạng này có quá nhiều yêu cầu. Hãy thử lại sau một phút.');
+    }
     let db: Database;
     let actor: Actor;
     const dbStart = Date.now();
@@ -148,7 +152,12 @@ export function createApp(deps: Dependencies = { database, authenticate }) {
     const { db, actor, ip } = c.var;
     const proof = await binding(c);
     if (actor.user.role !== 'admin' || c.req.query('view') !== 'networks') {
-      return c.json(await session(db, actor.user, proof, ip));
+      const current = await session(db, actor.user, proof, ip);
+      if (c.var.timing) {
+        c.var.timing.deviceIssue = current.deviceIssue;
+        c.var.timing.networkAllowed = current.networkAllowed;
+      }
+      return c.json(current);
     }
     const policy = networkPolicy(db);
     const [current, networks] = await Promise.all([

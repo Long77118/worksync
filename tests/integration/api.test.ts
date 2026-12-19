@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { verifyAuthenticationResponse } from '@simplewebauthn/server';
 import { createApp } from '../../apps/api/src/index';
 import { changeAccount, checkActor, createAccount, lookupAccount, resetAccountPassword } from '../../apps/api/src/identity';
 import { AppError } from '../../apps/api/src/http';
@@ -116,13 +117,13 @@ beforeEach(async () => {
     return { ...actor, user: checkActor(await store.get<User>('users/' + match.id), actor) };
   } });
 });
-type RequestOptions = { as?: 'emp' | 'adm' | 'anonymous'; method?: string; data?: object; fingerprint?: string; proof?: string | null; deviceId?: string; origin?: string };
+type RequestOptions = { as?: 'emp' | 'adm' | 'anonymous'; method?: string; data?: object; fingerprint?: string | null; proof?: string | null; deviceId?: string; origin?: string };
 function api(path: string, opts: RequestOptions = {}) {
   const headers = new Headers({ Origin: opts.origin ?? env.WEB_ORIGIN });
   if (opts.proof !== null) {
     headers.set('X-Device-ID', opts.deviceId ?? 'dev');
     headers.set('X-Device-Proof', opts.proof ?? fixtureSecret);
-    headers.set('X-Device-Fingerprint', opts.fingerprint ?? fingerprint);
+    if (opts.fingerprint !== null) headers.set('X-Device-Fingerprint', opts.fingerprint ?? fingerprint);
   }
   if (opts.as !== 'anonymous') headers.set('Authorization', 'Bearer ' + (opts.as ?? 'emp').padEnd(40, 'X'));
   if (opts.data) headers.set('Content-Type', 'application/json');
@@ -184,10 +185,10 @@ describe('Xác thực và phân quyền API', () => {
       expect((await api('/employee/history?from=' + day + '&to=' + day)).status).toBe(403);
     }
   });
-  it('phân biệt lần đầu, trình duyệt chưa được duyệt và tín hiệu trình duyệt thay đổi', async () => {
+  it('chấp nhận thay đổi tín hiệu của trình duyệt đã duyệt, vẫn chặn khi thiếu hoặc sai liên kết', async () => {
     const session = await api('/session', { fingerprint: 'changed-browser-123' });
     expect(await session.json()).toMatchObject({ hasApprovedDevice: true, hasPendingDevice: false,
-      deviceAccess: false, deviceIssue: 'fingerprint_changed' });
+      deviceAccess: true, device: { id: 'dev', state: 'active' } });
     const missing = await api('/session', { proof: null });
     expect(await missing.json()).toMatchObject({ hasApprovedDevice: true, device: null, deviceAccess: false, deviceIssue: 'binding_missing' });
     const invalid = await api('/session', { proof: '3'.repeat(64) });
@@ -451,15 +452,34 @@ describe('Cập nhật IP cho mạng đã đăng ký', () => {
     expect(await (await api('/session', { as: 'adm' })).json()).not.toHaveProperty('networkPage');
   });
 
+  it('giữ nguyên subnet, không cho thay IPv4 bằng IPv6 và cho thêm riêng cùng tên', async () => {
+    expect(await (await api(endpoint, { as: 'adm' })).json()).toMatchObject({ cidr: '203.0.113.0/24' });
+    env.DEV_SOURCE_IP = '198.51.100.25';
+    expect((await update('198.51.100.25/32')).status).toBe(409);
+    env.DEV_SOURCE_IP = '2001:db8:51:2::22';
+    expect((await update('2001:db8:51:2::/64')).status).toBe(409);
+    expect(await db.query('auditLogs')).toHaveLength(0);
+    const add = (expectedUpdatedAt: string) => api(endpoint, { as: 'adm', method: 'PUT',
+      data: { add: true, expectedCidr: '2001:db8:51:2::/64', expectedUpdatedAt } });
+    expect((await add('2020-01-01T00:00:00.000Z')).status).toBe(409);
+    expect((await add(now)).status).toBe(200);
+    expect((await add(now)).status).toBe(409);
+    expect(await db.query('auditLogs')).toHaveLength(1);
+    for (const ip of ['203.0.113.17', '2001:db8:51:2::55']) {
+      env.DEV_SOURCE_IP = ip;
+      expect(await (await api('/session')).json()).toMatchObject({ networkAllowed: true });
+    }
+  });
+
   it('thay IPv4 trên cùng mục, giữ thứ tự và chỉ tải dữ liệu mạng khi mở trang', async () => {
     db.data.set('networkPolicies/workplace', { networks: [
-      { id: 'office', name: 'Văn phòng', cidr: '203.0.113.0/24', enabled: true, updatedAt: now },
+      { id: 'office', name: 'Văn phòng', cidr: '203.0.113.15/32', enabled: true, updatedAt: now },
       { id: 'backup', name: 'Dự phòng', cidr: '198.51.100.0/24', enabled: true, updatedAt: now },
     ] });
     env.DEV_SOURCE_IP = '198.51.100.25';
     const response = await api(endpoint, { as: 'adm' });
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ network: { id: 'office', cidr: '203.0.113.0/24', updatedAt: now }, cidr: '198.51.100.25/32' });
+    expect(await response.json()).toMatchObject({ network: { id: 'office', cidr: '203.0.113.15/32', updatedAt: now }, cidr: '198.51.100.25/32' });
     expect(await db.query('auditLogs')).toHaveLength(0);
     expect((await update('198.51.100.25/32')).status).toBe(200);
     const query = vi.spyOn(db, 'query');
@@ -468,7 +488,7 @@ describe('Cập nhật IP cho mạng đã đăng ký', () => {
     expect(await page.json()).toMatchObject({
       networks: [{ id: 'office', name: 'Văn phòng', cidr: '198.51.100.25/32', enabled: true }, { id: 'backup' }],
       sourceIp: env.DEV_SOURCE_IP,
-      networkHistory: [{ actor: 'adm', target: 'office', detail: 'Văn phòng 203.0.113.0/24 bật → Văn phòng 198.51.100.25/32 bật' }],
+      networkHistory: [{ actor: 'adm', target: 'office', detail: 'Văn phòng 203.0.113.15/32 bật → Văn phòng 198.51.100.25/32 bật' }],
       actors: [{ id: 'adm', name: 'Minh' }],
     });
     expect(query.mock.calls.map(([collection]) => collection)).toEqual(['auditLogs', 'auditLogs']);
@@ -504,6 +524,9 @@ describe('Cập nhật IP cho mạng đã đăng ký', () => {
   });
 
   it('từ chối dải đã được một mục khác bật', async () => {
+    db.data.set('networkPolicies/workplace', { networks: [
+      { id: 'office', name: 'Văn phòng', cidr: '203.0.113.11/32', enabled: true, updatedAt: now },
+    ] });
     const add = await api('/admin/networks', { as: 'adm', data: { name: 'Mạng thứ hai', enabled: true, cidr: '203.0.113.15' } });
     expect(add.status).toBe(201);
     const response = await update('203.0.113.15/32');
@@ -600,8 +623,8 @@ describe('Thông báo nhắc chấm công', () => {
     const settings = await api('/notifications/settings');
     expect(await settings.json()).toMatchObject({ publicKey: 'fixture-public', preferences: { enabled: true } });
     const register = { method: 'PUT', data: { installation, subscription } };
-    expect((await api('/notifications/subscription', { ...register, fingerprint: 'incorrect-fingerprint' })).status).toBe(403);
-    expect((await api('/notifications/subscription', register)).status).toBe(200);
+    expect((await api('/notifications/subscription', { ...register, proof: null })).status).toBe(403);
+    expect((await api('/notifications/subscription', { ...register, fingerprint: 'changed-fingerprint' })).status).toBe(200);
     expect((await api('/notifications/test', { data: { installation, userId: admin.id } })).status).toBe(400);
     expect((await api('/notifications/test', { data: { installation, content: { title: 'Thử', message: 'Thử gửi' } } })).status).toBe(409);
     expect((await api('/notifications/subscription', { method: 'DELETE', data: { installation } })).status).toBe(200);
@@ -1405,7 +1428,7 @@ describe('Chấm công và đổi thiết bị', () => {
   it('xác minh lại đúng thiết bị và chỉ cập nhật liên kết một lần', async () => {
     const old = await db.get<Device>('devices/dev');
     env.DEV_SOURCE_IP = '203.0.114.15';
-    expect((await api('/employee/home', { fingerprint: nextFingerprint })).status).toBe(403);
+    expect((await api('/employee/home', { fingerprint: nextFingerprint })).status).toBe(200);
     const challengeId = await reverifyChallenge();
     const [a, b] = await Promise.all([finishReverify(challengeId), finishReverify(challengeId)]);
     expect([a.status, b.status].sort()).toEqual([200, 409]);
@@ -1446,7 +1469,47 @@ describe('Chấm công và đổi thiết bị', () => {
     const challengeId = await reverifyChallenge();
     vi.setSystemTime(new Date(Date.parse(now) + 120_001));
     expect((await finishReverify(challengeId)).status).toBe(409);
-    expect(await (await api('/session', { fingerprint: nextFingerprint })).json()).toMatchObject({ deviceAccess: false });
+    expect(await (await api('/session', { fingerprint: nextFingerprint })).json()).toMatchObject({ deviceAccess: true });
+  });
+  it('ghi công sau khi passkey hợp lệ dù tín hiệu đổi giữa hai bước, ghi nhận tín hiệu và cờ trùng cùng lượt', async () => {
+    const old = await db.get<Device>('devices/dev');
+    const nextHash = await hmac(env, 'fingerprint', nextFingerprint);
+    db.data.set('devices/other', { ...old, id: 'other', userId: 'other-user', fingerprintHash: nextHash });
+    const challengeId = await makeChallenge();
+    const input = { challengeId, response: assertion };
+    vi.mocked(verifyAuthenticationResponse).mockRejectedValueOnce(new Error('invalid assertion'));
+    expect((await api('/employee/punch/finish', { data: input, fingerprint: nextFingerprint })).status).toBe(403);
+    expect(await db.get('devices/dev')).toEqual(old);
+    expect(await db.query('attendance')).toHaveLength(0);
+    expect(await db.get('authChallenges/' + challengeId)).not.toHaveProperty('usedAt');
+
+    const saved = await api('/employee/punch/finish', { data: input, fingerprint: nextFingerprint });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ record: { id: assignment.id }, repeated: false });
+    expect(await db.get('devices/dev')).toMatchObject({
+      state: 'active', secretHash: old?.secretHash, credentialKey: old?.credentialKey, fingerprintHash: nextHash, collision: true,
+    });
+    expect(await (await api('/employee/punch/finish', { data: input, fingerprint: nextFingerprint })).json()).toMatchObject({ repeated: true });
+    expect(await db.query('deviceRequests')).toHaveLength(0);
+    expect(await db.query('auditLogs')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: 'device.fingerprint_refreshed', detail: '' }),
+      expect.objectContaining({ action: 'device.collision_review', detail: '' }),
+    ]));
+    expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'device.fingerprint_refreshed' }] })).toHaveLength(1);
+  });
+  it('cho phép thiếu hoặc lỗi tín hiệu, vẫn yêu cầu liên kết hợp lệ và không gia hạn tín hiệu cũ', async () => {
+    const old = await db.get<Device>('devices/dev');
+    expect(await (await api('/session', { fingerprint: null })).json()).toMatchObject({ deviceAccess: true });
+    expect((await api('/employee/home', { fingerprint: 'invalid!' })).status).toBe(200);
+    const options = await api('/employee/punch/options', { data: { action: 'in' }, fingerprint: null });
+    expect(options.status).toBe(200);
+    const { challengeId } = await options.json() as { challengeId: string };
+    const data = { challengeId, response: assertion };
+    expect((await api('/employee/punch/finish', { data, proof: null })).status).toBe(403);
+    expect((await api('/employee/punch/finish', { data, fingerprint: 'invalid!' })).status).toBe(200);
+    expect(await db.get('devices/dev')).toMatchObject({
+      fingerprintHash: old?.fingerprintHash, fingerprintUntil: old?.fingerprintUntil,
+    });
   });
   const recoveryProof = '8'.repeat(64);
   async function enrollment() {
@@ -1483,7 +1546,7 @@ describe('Chấm công và đổi thiết bị', () => {
     expect(await (await api('/session', binding)).json()).toMatchObject({ hasPendingDevice: false, deviceAccess: true });
     expect(await (await api('/session')).json()).toMatchObject({ hasApprovedDevice: true, deviceIssue: 'binding_invalid', deviceAccess: false });
     expect(await (await api('/session', { ...binding, fingerprint: 'changed-browser-123' })).json()).toMatchObject({
-      deviceAccess: false, deviceIssue: 'fingerprint_changed',
+      deviceAccess: true, device: { id: result.device.id, state: 'active' },
     });
     expect(await db.query('deviceRequests')).toHaveLength(1);
     expect(await db.query('auditLogs', { filters: [{ field: 'action', op: 'EQUAL', value: 'device.requested' }] })).toHaveLength(1);

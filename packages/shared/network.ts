@@ -29,10 +29,18 @@ export function canonicalCidr(input: string, defaultIpv6Prefix: 64 | 128 = 128) 
   return ipaddr.fromByteArray(bytes).toString() + '/' + parsed.count;
 }
 
+// A quick update must never remove the other address family or shrink an IPv4 subnet.
+export function needsAdditionalRange(previous: string, next: string) {
+  return previous.includes(':') !== next.includes(':') ||
+    (!previous.includes(':') && !previous.endsWith('/32') && previous !== next);
+}
+
 export function replacementNetworkCidr(source: string, existingCidr: string) {
   const address = parseAddress(source);
   if (!address) return null;
   const existing = parseCidr(existingCidr, 128);
+  if (existing?.address instanceof ipaddr.IPv4 && address instanceof ipaddr.IPv4 &&
+      address.match(existing.address, existing.count)) return existingCidr;
   const prefix = address.kind() === 'ipv4' ? 32 : existing?.address.kind() === 'ipv6' ? existing.count : 64;
   return canonicalCidr(address.toString() + '/' + prefix);
 }

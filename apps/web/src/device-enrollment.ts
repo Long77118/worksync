@@ -8,6 +8,7 @@ interface Enrollment {
   response: RegistrationResponseJSON;
 }
 interface EnrollmentResult { device: DeviceView; proof: string }
+export const pendingBindingKey = (uid: string) => 'ws:device-pending:' + uid;
 const enrollmentKey = (uid: string) => 'ws:device-enrollment:' + uid;
 const retention = 24 * 60 * 60_000;
 const invalidEnrollment = new Set([
@@ -56,7 +57,7 @@ export async function finishEnrollment(
     }
     throw error;
   }
-  const bindingKey = 'ws:device:' + uid;
+  const bindingKey = pendingBindingKey(uid);
   const binding = JSON.stringify({ deviceId: result.device.id, proof: result.proof });
   try {
     if (current()) {

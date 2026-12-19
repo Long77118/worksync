@@ -41,8 +41,17 @@ describe('Khôi phục đăng ký trên trình duyệt', () => {
     if (!restored) throw new Error('Enrollment was lost');
     await expect(finishEnrollment(storage, 'emp', restored, call)).resolves.toEqual(result.device);
     expect(call.mock.calls).toEqual(Array.from({ length: 2 }, () => ['/device/register/finish', 'POST', attempt]));
-    expect(storage.getItem('ws:device:emp')).toBe(JSON.stringify({ deviceId: result.device.id, proof: result.proof }));
+    expect(storage.getItem('ws:device-pending:emp')).toBe(JSON.stringify({ deviceId: result.device.id, proof: result.proof }));
     expect(getEnrollment(storage, 'emp')).toBeNull();
+  });
+
+  it('giữ liên kết đang dùng trong khi chờ duyệt', async () => {
+    const storage = new BrowserStorage();
+    storage.setItem('ws:device:emp', 'approved');
+    saveEnrollment(storage, 'emp', attempt);
+    await finishEnrollment(storage, 'emp', attempt, async () => result);
+    expect(storage.getItem('ws:device:emp')).toBe('approved');
+    expect(storage.getItem('ws:device-pending:emp')).toContain(result.proof);
   });
 
   it('xóa lượt hết hạn và cho phép đăng ký lại', async () => {

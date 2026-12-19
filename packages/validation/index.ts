@@ -94,7 +94,7 @@ export const networkForm = z.object({
   expectedUpdatedAt: networkVersion.optional(),
 })
   .strict().refine(row => !row.expectedCidr || !row.cidr);
-export const networkIpUpdate = z.object({ expectedCidr: cidrInput.min(1), expectedUpdatedAt: networkVersion }).strict();
+export const networkIpUpdate = z.object({ add: z.boolean().optional(), expectedCidr: cidrInput.min(1), expectedUpdatedAt: networkVersion }).strict();
 const attendanceTimes = z.object({
   checkIn: z.iso.datetime({ precision: 3 }), checkOut: z.iso.datetime({ precision: 3 }).nullable(),
 }).strict();

@@ -79,7 +79,7 @@ notificationRoutes.post('/notifications/test', async c => {
 notificationRoutes.get('/employee/notifications/completed', async c => {
   const { db, actor } = c.var;
   const now = iso();
-  await approved(db, actor.user, await proof(c.env, c.req.raw.headers), now);
+  await approved(db, actor.user, await proof(c.env, c.req.raw.headers));
   const { assignments, records } = await workState(db, actor.user.id, now);
   return c.json(await completedNotification(db, actor.user.id, assignments, records, now));
 });

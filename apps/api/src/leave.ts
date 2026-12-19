@@ -21,7 +21,7 @@ export function requestLeave(db: Database, actor: Actor, binding: Proof | null, 
   return db.transaction(async tx => {
     const employee = await currentActor(tx, actor);
     const now = iso();
-    await approved(tx, employee, binding, now);
+    await approved(tx, employee, binding);
     if (input.date < workDate(now)) throw conflict('Hãy chọn ngày nghỉ từ hôm nay trở đi.');
     const id = assignmentKey(employee.id, input.date);
     const prior = await tx.get<LeaveRequest>(requestPath(id));

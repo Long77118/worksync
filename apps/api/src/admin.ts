@@ -3,7 +3,7 @@ import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, LeaveRequest, MonthlyTimesheet, Network, NetworkIpPreview, NetworkPageData, Settings, Shift, User,
 } from '../../../packages/types';
 import { employeeAuthEmail } from '../../../packages/shared/accounts';
-import { replacementNetworkCidr } from '../../../packages/shared/network';
+import { needsAdditionalRange, replacementNetworkCidr } from '../../../packages/shared/network';
 import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentSlots, calculate, dayOffset, flexSlot, instant, matchesAttendanceTimes, monthDates, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
 import type { adminAdjustmentForm, assignmentForm, attendanceDeleteForm, decisionForm, employeeForm, employeeUpdate, networkForm, networkIpUpdate, rescheduleForm, shiftForm } from '../../../packages/validation';
 import { audit, currentActor, dated, datedWork, defaultSettings, flexibleBreakEnabled, requireSeparateWorkedTime, settingsPath } from './records';
@@ -301,6 +301,13 @@ export function updateNetworkIp(db: Database, actor: Actor, id: string, input: z
     const cidr = currentCidrFor(previous, source);
     if (cidr !== input.expectedCidr) {
       throw conflict('Kết nối đã đổi sang dải IP khác. Hãy đóng hộp thoại và kiểm tra lại IP trước khi cập nhật.');
+    }
+    const add = needsAdditionalRange(previous.cidr, cidr);
+    if (add !== Boolean(input.add)) throw conflict('Hãy kiểm tra lại IP và thêm riêng nếu cần để giữ nguyên dải đang dùng.');
+    if (add) {
+      if (networks.length >= 100) throw conflict('Đã đạt giới hạn 100 mạng làm việc.');
+      const network = writeNetwork(tx, actor, networks, { id: crypto.randomUUID(), name: previous.name, enabled: previous.enabled, cidr });
+      return { network, changed: true };
     }
     if (cidr === previous.cidr) return { network: previous, changed: false };
     const network = writeNetwork(tx, actor, networks, { ...previous, cidr }, previous);
