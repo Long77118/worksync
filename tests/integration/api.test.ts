@@ -12,7 +12,7 @@ import { builtInTemplates, defaultNotificationConfig, type NotificationLog } fro
 import { runNotifications } from '../../apps/api/src/notifications';
 import { runRotations } from '../../apps/api/src/rotations';
 import { notificationSubscriptionPath, type StoredSubscription } from '../../apps/api/src/notification-push';
-import type { Action, Attendance, AttendanceRequest, CheckedRotationPreview, FixedScheduleConfig, LeaveRequest, RotationConfig, RotationPreview, ScheduleConfig, Shift, ShiftRotation, User } from '../../packages/types';
+import type { Action, Assignment, Attendance, AttendanceRequest, CheckedRotationPreview, FixedScheduleConfig, LeaveRequest, RotationConfig, RotationPreview, ScheduleConfig, Shift, ShiftRotation, User } from '../../packages/types';
 
 vi.mock('../../apps/api/src/identity', async importOriginal => {
   const identity = await importOriginal<typeof import('../../apps/api/src/identity')>();
@@ -1294,6 +1294,63 @@ describe('Chấm công nhiều ca', () => {
     expect(await punchAt('out', '14:30')).toMatchObject({ id: afternoonKey, workedMinutes: 30 });
     expect((await api('/employee/punch/options', { data: { action: 'out' } })).status).toBe(409);
   });
+  const forgot = (checkIn: string, checkOut: string | null = instant(day, '12:00')) => ({
+    assignmentId: assignment.id, checkIn, checkOut, reason: 'Tôi nghỉ lúc 12 giờ.', forgotCheckout: true,
+  });
+  const reviewForgot = (approve = true) => api('/admin/attendance-requests/' + assignment.id,
+    { as: 'adm', data: { approve, reason: 'Đã kiểm tra giờ nghỉ.' } });
+  it('báo quên ra không tự ghi công, chuyển ca vẫn duyệt được đúng ca đầu', async () => {
+    const morning = await punchAt('in', '08:00');
+    clock('12:25');
+    const data = forgot(morning.checkIn);
+    expect((await api('/employee/adjustments', { data })).status).toBe(201);
+    expect((await api('/employee/adjustments', { data })).status).toBe(409);
+    expect(await db.get('attendance/' + assignment.id)).toEqual(morning);
+    expect(await (await api('/employee/home')).json()).toMatchObject({
+      action: 'out', pendingCheckout: { id: assignment.id, checkOut: data.checkOut, forgotCheckout: true },
+    });
+    const afternoon = await punchAt('in', '13:00');
+    expect(await db.get('attendance/' + morning.id)).toMatchObject({ missingOut: true, checkOut: null, workedMinutes: 0 });
+    expect((await reviewForgot()).status).toBe(200);
+    expect(await db.get('attendance/' + morning.id)).toMatchObject({ checkOut: data.checkOut, workedMinutes: 240, adjusted: true });
+    expect(await db.get('attendance/' + afternoon.id)).toEqual(afternoon);
+    expect(await (await api('/employee/home')).json()).not.toHaveProperty('pendingCheckout');
+    expect((await reviewForgot()).status).toBe(409);
+  });
+  it('khóa giờ vào, chặn giờ ra trống, sai thứ tự, tương lai, sai thiết bị và gửi trước khi hết ca', async () => {
+    const { checkIn } = await punchAt('in', '08:00');
+    const send = (data: object) => api('/employee/adjustments', { data });
+    clock('11:59');
+    expect((await send(forgot(checkIn, instant(day, '11:00')))).status).toBe(409);
+    clock('12:25');
+    expect((await send(forgot(checkIn, null))).status).toBe(400);
+    expect((await send(forgot(checkIn, checkIn))).status).toBe(409);
+    expect((await send(forgot(instant(day, '08:01')))).status).toBe(409);
+    expect((await send(forgot(checkIn, instant(day, '12:26')))).status).toBe(409);
+    expect((await api('/employee/adjustments', { data: forgot(checkIn), proof: null })).status).toBe(403);
+    expect(await db.get('attendanceRequests/' + assignment.id)).toBeNull();
+  });
+  it('bổ sung sau khi vào ca sau, chặn khai giờ ra muộn hơn lượt vào đã ghi', async () => {
+    const first = await punchAt('in', '08:00');
+    await punchAt('in', '13:00');
+    clock('13:10');
+    expect((await api('/employee/adjustments', { data: forgot(first.checkIn, instant(day, '13:05')) })).status).toBe(409);
+    expect((await api('/employee/adjustments', { data: forgot(first.checkIn) })).status).toBe(201);
+    expect((await reviewForgot()).status).toBe(200);
+    expect(await db.get('attendance/' + first.id)).toMatchObject({ workedMinutes: 240, adjusted: true });
+  });
+  it('từ chối không sửa giờ, yêu cầu mới không ghi đè lượt ra thật', async () => {
+    const first = await punchAt('in', '08:00');
+    const data = forgot(first.checkIn);
+    clock('12:01');
+    expect((await api('/employee/adjustments', { data })).status).toBe(201);
+    expect((await reviewForgot(false)).status).toBe(200);
+    expect(await db.get('attendance/' + first.id)).toEqual(first);
+    expect((await api('/employee/adjustments', { data })).status).toBe(201);
+    const recorded = await punchAt('out', '12:15');
+    expect((await reviewForgot()).status).toBe(409);
+    expect(await db.get('attendance/' + first.id)).toEqual(recorded);
+  });
   it('gửi và duyệt theo đúng mã ca, kể cả yêu cầu ca 1 cũ', async () => {
     clock('18:30');
     const draft = { assignmentId: afternoonKey, checkIn: instant(day, '14:00'), checkOut: instant(day, '18:00'), reason: 'Thiếu lượt đã chấm.' };
@@ -1494,6 +1551,31 @@ describe('Phân ca theo khung linh hoạt', () => {
     expect(await db.get('attendance/' + assignment.id)).toMatchObject({ missingOut: true, checkOut: null });
   });
 
+  it('quên ra ca linh hoạt không khởi động nghỉ giả, sau duyệt đối soát đúng 121 phút', async () => {
+    await toggle(true);
+    for (const template of [first, second]) {
+      const { id, ...data } = template;
+      expect((await api('/admin/shifts/' + id, { as: 'adm', method: 'PUT',
+        data: { ...data, flex: { action: template.flex?.action } } })).status).toBe(200);
+    }
+    const a = await (await assign(first, 1)).json() as Assignment;
+    const b = await (await assign(second, 2)).json() as Assignment;
+    const before = await punchAt('in', '06:00');
+    clock('12:59');
+    const data = { assignmentId: a.id, checkIn: before.checkIn, checkOut: instant(day, '11:00'),
+      reason: 'Quên chấm ra khi nghỉ.', forgotCheckout: true };
+    expect((await api('/employee/adjustments', { data })).status).toBe(201);
+    expect(await db.get('notificationBreaks/' + a.id)).toBeNull();
+    expect(await (await api('/employee/home')).json()).toMatchObject({ action: 'out', currentAssignment: { id: a.id } });
+    const after = await punchAt('in', '13:01');
+    expect(after.id).toBe(b.id);
+    expect((await api('/admin/attendance-requests/' + a.id, { as: 'adm',
+      data: { approve: true, reason: 'Đã đối chiếu.' } })).status).toBe(200);
+    const saved = await db.get<Attendance>('attendance/' + a.id);
+    expect(saved).toMatchObject({ workedMinutes: 300, adjusted: true });
+    expect(flexibleBreakAfter(b, a, after, saved!)).toEqual({ minutes: 121, exceeded: true });
+    expect(await db.get('attendance/' + b.id)).toEqual(after);
+  });
   it('để trống hai mốc, cho vào ca giữa theo lượt ra thực tế và ghi giờ dù nghỉ quá 120 phút', async () => {
     await toggle(true);
     for (const template of [first, second]) {

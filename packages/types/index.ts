@@ -80,6 +80,7 @@ export interface DeviceRequest {
   decidedAt?: string; decisionReason?: string;
 }
 export interface AttendanceRequest {
+  forgotCheckout?: true;
   id: string; userId: string; date: string; checkIn: string; checkOut: string | null;
   reason: string; createdAt: string; status: Decision; decidedAt?: string; decisionReason?: string;
   baseVersion?: string;
@@ -100,6 +101,7 @@ export interface Session {
   deviceIssue?: 'fingerprint_changed' | 'device_required' | 'binding_missing' | 'binding_invalid';
 }
 export interface EmployeeHome {
+  pendingCheckout?: { id: string; checkOut: string | null; forgotCheckout?: true };
   assignments: Assignment[]; records: Attendance[]; action: Action | null;
   currentAssignment: Assignment | null;
 }

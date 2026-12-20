@@ -99,6 +99,9 @@ const attendanceTimes = z.object({
   checkIn: z.iso.datetime({ precision: 3 }), checkOut: z.iso.datetime({ precision: 3 }).nullable(),
 }).strict();
 export const adjustmentForm = attendanceTimes.extend({ assignmentId: id, reason }).strict();
+export const employeeAdjustmentForm = z.union([adjustmentForm, adjustmentForm.extend({
+  forgotCheckout: z.literal(true), checkOut: z.iso.datetime({ precision: 3 }),
+})]);
 export const adminAdjustmentForm = adjustmentForm.extend({ expected: attendanceTimes.nullable() }).strict();
 export const attendanceDeleteForm = z.object({ reason, expected: attendanceTimes }).strict();
 export const decisionForm = z.object({ approve: z.boolean(), reason }).strict();

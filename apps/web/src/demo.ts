@@ -1,5 +1,5 @@
 import {
-  adjustmentBaseVersion, adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentStartsAt, calculate, chooseAction, dayOffset, flexSlot, instant, matchesAttendanceTimes, missedCheckouts, overlapsAssignment,
+  adjustmentBaseVersion, adjustmentIsCurrent, checkoutRequestIsCurrent, openFirstShift, validForgotCheckout, assignmentFor, assignmentKey, assignmentOnDate, assignmentStartsAt, calculate, chooseAction, dayOffset, flexSlot, instant, matchesAttendanceTimes, missedCheckouts, overlapsAssignment,
   monthDates, recordsWithMissingOut, requestedTimesFit, workedOverlap, workDate, workDates,
 } from '../../../packages/shared/attendance';
 import { canonicalCidr, matchNetwork, needsAdditionalRange, replacementNetworkCidr } from '../../../packages/shared/network';
@@ -7,7 +7,7 @@ import { checkedRotationPreview, legacyRotationIssue, lockedRotationIssue, manua
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, LeaveRequest, MonthlyTimesheet, Network, NetworkPageData, Role, ScheduleConfig, Session, Shift, ShiftRotation, User,
 } from '../../../packages/types';
-import { adjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, rescheduleForm, rotationSaveForm, scheduleConfig, settingsForm, shiftForm } from '../../../packages/validation';
+import { employeeAdjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, rescheduleForm, rotationSaveForm, scheduleConfig, settingsForm, shiftForm } from '../../../packages/validation';
 import type { Call, Client } from './client';
 import { UIError } from './client';
 import { demoNotifications } from './notification-demo';
@@ -217,7 +217,7 @@ export function demoClient(): Client {
   const addAdjustment = (uid: string, assignmentId: string, input: Pick<AttendanceRequest, 'checkIn' | 'checkOut' | 'reason'>, request?: AttendanceRequest) => {
     const shift = adjustmentShift(uid, assignmentId, input);
     const prior = data.attendance.find(row => row.id === shift.id) ?? null;
-    if (request && !adjustmentIsCurrent(request.baseVersion, shift, prior)) {
+    if (request && !checkoutRequestIsCurrent(request, shift, prior)) {
       throw new UIError('Bảng công đã thay đổi hoặc yêu cầu cũ thiếu dữ liệu đối chiếu. Hãy xem bảng công trước khi từ chối hoặc ghi điều chỉnh mới.');
     }
     const row = calculate(shift, input.checkIn, input.checkOut, true);
@@ -254,7 +254,12 @@ export function demoClient(): Client {
       const records = data.attendance.filter(row => scope(row) && inRange(row.date));
       return { records: recordsWithMissingOut(records, shifts, now()), assignments: shifts.filter(row => inRange(row.date)) };
     };
-    if (path.pathname === '/employee/home') return work() as T;
+    if (path.pathname === '/employee/home') {
+      const home = work();
+      const first = openFirstShift(home.assignments, home.records, now());
+      const pendingCheckout = data.attendanceRequests.find(r => r.id === first?.shift.id && r.status === 'pending');
+      return { ...home, pendingCheckout } as T;
+    }
     if (path.pathname === '/employee/leave') {
       if (role !== 'employee' || !access()) throw new UIError('Cần đăng nhập trên thiết bị nhân viên đã được duyệt.');
       const uid = user().id;
@@ -275,12 +280,15 @@ export function demoClient(): Client {
       requests: data.attendanceRequests.filter(r => r.userId === user().id),
     } as T;
     if (path.pathname === '/employee/adjustments') {
-      const parsed = adjustmentForm.safeParse(input);
+      const parsed = employeeAdjustmentForm.safeParse(input);
       if (!parsed.success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
       const { assignmentId, ...draft } = parsed.data;
       const shift = adjustmentShift(user().id, assignmentId, draft);
       if (data.attendanceRequests.some(r => r.id === assignmentId && r.status === 'pending')) throw new UIError('Ca này đã có yêu cầu đang chờ.');
       const prior = data.attendance.find(row => row.id === assignmentId) ?? null;
+      if ('forgotCheckout' in draft && !validForgotCheckout(work(), shift, draft.checkIn, draft.checkOut, now())) {
+        throw new UIError('Kiểm tra lại giờ ra thực tế hoặc tải lại bảng công nếu ca đã thay đổi.');
+      }
       const request: AttendanceRequest = { ...draft, id: assignmentId, date: shift.date, userId: user().id, createdAt: now(), status: 'pending',
         baseVersion: adjustmentBaseVersion(shift, prior) };
       data.attendanceRequests = [request, ...data.attendanceRequests.filter(r => r.id !== assignmentId)];

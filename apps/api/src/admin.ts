@@ -4,7 +4,7 @@ import type {
 } from '../../../packages/types';
 import { employeeAuthEmail } from '../../../packages/shared/accounts';
 import { needsAdditionalRange, replacementNetworkCidr } from '../../../packages/shared/network';
-import { adjustmentIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentSlots, calculate, dayOffset, flexSlot, instant, matchesAttendanceTimes, monthDates, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
+import { adjustmentIsCurrent, checkoutRequestIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentSlots, calculate, dayOffset, flexSlot, instant, matchesAttendanceTimes, monthDates, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
 import type { adminAdjustmentForm, assignmentForm, attendanceDeleteForm, decisionForm, employeeForm, employeeUpdate, networkForm, networkIpUpdate, rescheduleForm, shiftForm } from '../../../packages/validation';
 import { saveAttendance, audit, currentActor, dated, datedWork, defaultSettings, flexibleBreakEnabled, requireSeparateWorkedTime, settingsPath } from './records';
 import { changeAccount, createAccount, lookupAccount, type Actor } from './identity';
@@ -449,7 +449,7 @@ async function adjusted(tx: Transaction, uid: string, assignmentId: string, inpu
   ]);
   if (!assignment || assignment.userId !== uid) throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy ca được phân cho nhân viên này.');
   await requireWorkingDay(tx, uid, assignment.date);
-  if (request && !adjustmentIsCurrent(request.baseVersion, assignment, prior)) {
+  if (request && !checkoutRequestIsCurrent(request, assignment, prior)) {
     throw conflict('Bảng công đã thay đổi hoặc yêu cầu cũ thiếu dữ liệu đối chiếu. Hãy xem bảng công trước khi từ chối hoặc ghi điều chỉnh mới.');
   }
   const now = iso();

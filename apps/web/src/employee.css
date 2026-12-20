@@ -175,6 +175,9 @@
 .shift-reminder progress::-moz-progress-bar { background:currentColor; border-radius:6px; }
 .reminder-action { min-height:44px; border-radius:13px; background:var(--reminder-ink); color:var(--reminder-bg); font-weight:800; padding:8px 14px; font-size:14px; border:none; }
 .reminder-action:disabled { opacity:.65; }
+.checkout-notice > p { margin:0; font-size:14px; line-height:1.45; color:inherit; overflow-wrap:anywhere; }
+.checkout-notice .reminder-action { flex:1 1 auto; padding-inline:10px; }
+.checkout-notice .report-checkout { border:1px solid currentColor; background:transparent; color:var(--reminder-ink); }
 @media (prefers-reduced-motion:no-preference) {
   .shift-reminder { animation:reminder-enter .18s ease-out; }
   @keyframes reminder-enter { from { opacity:0; transform:translateY(-4px); } }

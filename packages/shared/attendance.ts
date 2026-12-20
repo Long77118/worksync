@@ -1,4 +1,4 @@
-import type { Action, Assignment, Attendance, Shift } from '../types';
+import type { Action, Assignment, Attendance, AttendanceRequest, Shift } from '../types';
 export const ZONE = 'Asia/Ho_Chi_Minh';
 export const MINUTE = 60_000;
 const dateFormatter = new Intl.DateTimeFormat('en-CA', {
@@ -84,6 +84,30 @@ export function adjustmentBaseVersion(shift: Assignment, row: Attendance | null)
 }
 export const adjustmentIsCurrent = (expected: string | undefined, shift: Assignment, row: Attendance | null) =>
   expected === undefined ? row === null : expected === adjustmentBaseVersion(shift, row);
+export function checkoutRequestIsCurrent(request: AttendanceRequest, shift: Assignment, row: Attendance | null) {
+  if (adjustmentIsCurrent(request.baseVersion, shift, row)) return true;
+  // The next punch can flag the preceding open row without changing any actual hours.
+  return Boolean(request.forgotCheckout && row?.missingOut && !row.checkOut && row.checkIn === request.checkIn
+    && request.baseVersion === adjustmentBaseVersion(shift, { ...row, missingOut: false }));
+}
+
+export function validForgotCheckout(work: { assignments: Assignment[]; records: Attendance[] },
+  shift: Assignment, checkIn: string, checkOut: string, now: string) {
+  const first = openFirstShift(work.assignments, work.records, now);
+  return first?.shift.id === shift.id && first.row.checkIn === checkIn && now >= shift.endsAt
+    && checkOut > checkIn && checkOut <= now
+    && !work.records.some(r => r.date === shift.date && r.assignmentId !== shift.id && r.checkIn < checkOut);
+}
+
+// Select by scheduled time, since a manually assigned slot need not be chronological.
+export function openFirstShift(assignments: Assignment[], records: Attendance[], now: string) {
+  const today = workDate(now);
+  const shifts = assignments.filter(a => a.date === today).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+  if (shifts.length < 2) return;
+  const [shift, next] = shifts;
+  const row = records.find(r => r.assignmentId === shift.id);
+  if (row && !row.checkOut && row.checkIn <= now) return { shift, row, next };
+}
 type AttendanceTimes = Pick<Attendance, 'checkIn' | 'checkOut'>;
 export const matchesAttendanceTimes = (row: AttendanceTimes | null | undefined, expected: AttendanceTimes | null) =>
   row?.checkIn === expected?.checkIn && row?.checkOut === expected?.checkOut;

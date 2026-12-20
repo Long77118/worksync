@@ -13,6 +13,7 @@ import { dayOffset, duration, flexibleBreakWarning, MINUTE, workDate, workedFrom
 import { errorText, type Client, UIError } from './client';
 import { adjustmentFields, adjustmentInput } from './adjustment-form';
 import { taskBadge, unlockSound } from './notification-effects';
+import { checkoutNotice, ForgotCheckout } from './forgot-checkout';
 import { ShiftReminder } from './shift-reminder';
 import { syncBrowserPush } from './notification-client';
 import type { NotificationSettings } from '../../../packages/shared/notifications';
@@ -97,8 +98,8 @@ function punchError(error: unknown) {
   return errorText(error);
 }
 
-export function ShiftList({ shifts, today, ready, onAdjust }: {
-  shifts: ReturnType<typeof attendanceView>['shifts']; today: string; ready?: string;
+export function ShiftList({ shifts, today, ready, noticeId, onAdjust }: {
+  shifts: ReturnType<typeof attendanceView>['shifts']; today: string; ready?: string; noticeId?: string;
   onAdjust(shift: Assignment, row?: Attendance): void;
 }) {
   if (!shifts.length) return <Empty>Lịch hôm nay đang trống.</Empty>;
@@ -110,7 +111,7 @@ export function ShiftList({ shifts, today, ready, onAdjust }: {
         {row?.checkIn && <p>Vào {hm(row.checkIn)}{row.checkOut && ' · Ra ' + hm(row.checkOut)}</p>}
         {longBreak && <p className="employee-shift-warning">{flexibleBreakWarning}</p>}
         {status === 'missing-out' && <p className="employee-shift-warning">Bạn chưa chấm ra ca</p>}
-        {(status === 'missing-in' || status === 'missing-out') && <button className="link-button" type="button" onClick={() => onAdjust(shift, row)}>Gửi điều chỉnh</button>}
+        {shift.id !== noticeId && (status === 'missing-in' || status === 'missing-out') && <button className="link-button" type="button" onClick={() => onAdjust(shift, row)}>Gửi điều chỉnh</button>}
       </div>
       <span className="employee-shift-state">{shift.id === ready ? 'Sẵn sàng vào ca' : status === 'scheduled'
         ? shift.flex?.action === 'in' && shift.flex.byPunch ? 'Sau ca đầu' : 'Mở lúc ' + hm(opens)
@@ -194,6 +195,8 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
       setBusy(false);
     }
   }
+  const notice = visibleHome && checkoutNotice(visibleHome, now);
+  const checkoutActive = Boolean(notice && action === 'out' && shift?.id === notice.shift.id);
   const waitingToLeave = !action && current?.status === 'working' && shift?.flex?.action === 'out';
   const headline = action || waitingToLeave ? shift?.name : next ? (between ? 'Nghỉ giữa hai ca' : 'Sắp tới ca của bạn')
     : missing.length ? 'Ca cần kiểm tra' : shifts.length ? 'Đã xong các ca hôm nay' : 'Hôm nay bạn không có ca';
@@ -208,7 +211,9 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
         <p>{longDate(now)}</p><p className="employee-wish">Chúc bạn một ngày làm việc vui vẻ!</p></div>
       <Mascot mood={shifts.length ? 'wave' : 'rest'} />
     </header>
-    {visibleHome && <ShiftReminder home={visibleHome} view={state} now={now} settings={settings}
+    {notice && <ForgotCheckout notice={notice} client={client} open={open} canPunch={checkoutActive} now={now}
+      online={online} blocked={blocked} busy={busy} confirming={Boolean(confirmation)} punch={() => void recordTime()} />}
+    {visibleHome && <ShiftReminder hideFixed={checkoutActive} home={visibleHome} view={state} now={now} settings={settings}
       blocked={blocked} busy={busy} confirming={Boolean(confirmation)} punch={() => void recordTime()} />}
     <div className="employee-day-basics">
       <section className="card employee-clock-card" aria-label="Đồng hồ">
@@ -237,7 +242,7 @@ function Home({ client, session, home, online, navigate, refresh, refreshing, op
         {action === 'out' && current?.row && <p>Vào lúc <b>{hm(current.row.checkIn)}</b>
           {' · Đã làm ' + duration(Math.max(0, Math.floor((clock - workedFrom(current.row)) / MINUTE)))}</p>}
       </div>
-      <ShiftList shifts={shifts} today={today} ready={action === 'in' ? shift?.id : undefined}
+      <ShiftList shifts={shifts} today={today} noticeId={notice?.shift.id} ready={action === 'in' ? shift?.id : undefined}
         onAdjust={(entry, row) => openAdjustment(client, open, [entry], row)} />
       {shifts.length > 0 && <p className="schedule-total">Tổng giờ các ca đã chấm ra <strong>{duration(completedMinutes)}</strong></p>}
     </section>
@@ -359,7 +364,9 @@ function HistoryPage({ client, session, open, refresh }: Props) {
               <Status code={statusFor(shift, row, session.now)} /></div>
             <dl className="history-stamps"><div><dt>Giờ vào</dt><dd>{hm(row?.checkIn)}</dd></div><div><dt>Giờ ra</dt><dd>{hm(row?.checkOut)}</dd></div>
               <div><dt>Giờ đã ghi</dt><dd>{row?.checkOut ? duration(row.workedMinutes) : '—'}</dd></div></dl>
-            <button className="link-button" onClick={() => openAdjustment(client, open, [shift], row)}>Điều chỉnh</button>
+            {data.requests.some(request => request.id === shift.id && request.status === 'pending')
+              ? <Badge tone="amber">Đang chờ duyệt điều chỉnh</Badge>
+              : <button className="link-button" onClick={() => openAdjustment(client, open, [shift], row)}>Điều chỉnh</button>}
           </article></li>;
         })}</ul> : <Empty>{selected ? 'Ngày này không có ca được phân.' : 'Tháng này chưa có ca được phân.'}</Empty>}</section>
       </div>
@@ -370,6 +377,7 @@ function HistoryPage({ client, session, open, refresh }: Props) {
             <div className="history-shift-head"><div><h3>{shift ? shiftLabel(shift) : 'Yêu cầu điều chỉnh'}</h3><p>{dd(row.date)}</p></div>
               <Badge tone={row.status === 'pending' ? 'amber' : row.status === 'approved' ? 'green' : 'rose'}>
                 {row.status === 'pending' ? 'Chờ duyệt' : row.status === 'approved' ? 'Đã duyệt' : 'Từ chối'}</Badge></div>
+            {row.forgotCheckout && <p>Quên chấm ra · Đề xuất ra lúc {hm(row.checkOut)}</p>}
             <p>{row.reason}</p>{row.decisionReason && <p className="history-note">Phản hồi: {row.decisionReason}</p>}
           </article></li>;
         })}</ul></section>}

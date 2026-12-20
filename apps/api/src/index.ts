@@ -23,9 +23,9 @@ import { employeeLeave, requestLeave, reviewLeave } from './leave';
 import { resetEmployeePassword } from './password-reset';
 import { requireWorkingDay } from './approved-leave';
 import type { Assignment, Attendance, AttendanceRequest } from '../../../packages/types';
-import { adjustmentBaseVersion, requestedTimesFit } from '../../../packages/shared/attendance';
+import { adjustmentBaseVersion, openFirstShift, requestedTimesFit, validForgotCheckout } from '../../../packages/shared/attendance';
 import {
-  action, adjustmentForm, adminAdjustmentForm, assertionFinish, assignmentForm, attendanceDeleteForm, dateRange, decisionForm, employeeForm, employeePasswordReset, employeeUpdate, enrollFinish,
+  action, employeeAdjustmentForm, adminAdjustmentForm, assertionFinish, assignmentForm, attendanceDeleteForm, dateRange, decisionForm, employeeForm, employeePasswordReset, employeeUpdate, enrollFinish,
   enrollOptions, id, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, reason, rescheduleForm, rotationSaveForm, scheduleConfig, settingsForm, shiftForm,
 } from '../../../packages/validation';
 import { z } from 'zod';
@@ -176,7 +176,15 @@ export function createApp(deps: Dependencies = { database, authenticate }) {
   });
   app.get('/v1/employee/home', async c => {
     await approved(c.var.db, c.var.actor.user, await binding(c));
-    return c.json(await workState(c.var.db, c.var.actor.user.id, iso()));
+    const now = iso();
+    const uid = c.var.actor.user.id;
+    const work = await workState(c.var.db, uid, now);
+    const first = openFirstShift(work.assignments, work.records, now);
+    if (!first) return c.json(work);
+    const request = await c.var.db.get<AttendanceRequest>('attendanceRequests/' + first.shift.id);
+    const pendingCheckout = request?.userId === uid && request.status === 'pending'
+      ? { id: request.id, checkOut: request.checkOut, forgotCheckout: request.forgotCheckout } : undefined;
+    return c.json({ ...work, pendingCheckout });
   });
   app.get('/v1/employee/leave', async c => c.json(await employeeLeave(c.var.db, c.var.actor, await binding(c))));
   app.post('/v1/employee/leave', async c => c.json(await requestLeave(c.var.db, c.var.actor, await binding(c), await body(c, leaveForm)), 201));
@@ -198,7 +206,7 @@ export function createApp(deps: Dependencies = { database, authenticate }) {
   });
   app.post('/v1/employee/punch/finish', async c => c.json(await punch(c.env, c.var.db, c.var.actor, await binding(c), c.var.ip, await body(c, assertionFinish))));
   app.post('/v1/employee/adjustments', async c => {
-    const { assignmentId, ...input } = await body(c, adjustmentForm);
+    const { assignmentId, ...input } = await body(c, employeeAdjustmentForm);
     const { db, actor } = c.var;
     const device = await binding(c);
     const request = await db.transaction(async tx => {
@@ -215,6 +223,9 @@ export function createApp(deps: Dependencies = { database, authenticate }) {
       }
       await requireWorkingDay(tx, user.id, shift.date);
       if (pending?.status === 'pending') throw conflict('Ca này đã có yêu cầu đang chờ xử lý.');
+      if ('forgotCheckout' in input && !validForgotCheckout(await workState(tx, user.id, now), shift, input.checkIn, input.checkOut, now)) {
+        throw conflict('Kiểm tra lại giờ ra thực tế hoặc tải lại bảng công nếu ca đã thay đổi.');
+      }
       const row: AttendanceRequest = { ...input, id: assignmentId, date: shift.date, userId: user.id, createdAt: now, status: 'pending',
         baseVersion: adjustmentBaseVersion(shift, prior) };
       tx.set(path, row);

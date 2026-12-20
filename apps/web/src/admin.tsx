@@ -445,7 +445,9 @@ function Approvals({ client, data, open }: Props) {
         const shift = assignments.get(row.id);
         return { key: row.id, cells: [personName(data.staff, row.userId),
           <div className="stack-cell"><b>{dd(row.date)}</b><small>{shift ? shiftLabel(shift) : row.id}</small></div>,
-          hm(row.checkIn) + ' / ' + hm(row.checkOut), row.reason, badge(row.status), controls('attendance', row)] };
+          hm(row.checkIn) + ' / ' + hm(row.checkOut), row.forgotCheckout
+            ? <div className="stack-cell"><b>Quên chấm ra</b><span>{row.reason}</span></div> : row.reason,
+          badge(row.status), controls('attendance', row)] };
       })} /></EditSection>
   </>;
 }

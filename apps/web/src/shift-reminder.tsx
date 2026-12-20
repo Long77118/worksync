@@ -9,6 +9,7 @@ import type { attendanceView } from './attendance-view';
 
 type View = ReturnType<typeof attendanceView>;
 interface Props {
+  hideFixed?: boolean;
   settings?: NotificationSettings;
   home: EmployeeHome;
   view: View;
@@ -40,7 +41,7 @@ function LocalCue({ settings, epoch, times }: { settings: NotificationSettings; 
   return null;
 }
 
-export function ShiftReminder({ settings, home, view, now, blocked, busy, confirming, punch }: Props) {
+export function ShiftReminder({ hideFixed, settings, home, view, now, blocked, busy, confirming, punch }: Props) {
   if (!settings?.config?.enabled || settings.preferences.reminders === false) return null;
   const epoch = Date.parse(now);
   const { current, action, next } = view;
@@ -83,7 +84,7 @@ export function ShiftReminder({ settings, home, view, now, blocked, busy, confir
   const times = (leaving ? [-offsets.endBefore, offsets.endFirst, offsets.endSecond]
     : [-offsets.startBefore, offsets.startFirst, offsets.startSecond]).map(offset => Date.parse(at) + offset * MINUTE);
   const cue = <LocalCue settings={settings} epoch={epoch} times={times} />;
-  if (epoch < times[0]) return <>{cue}</>;
+  if (hideFixed || epoch < times[0]) return <>{cue}</>;
   const late = -delta >= (leaving ? offsets.endFirst : offsets.startFirst) * MINUTE;
   const heading = delta > 0 ? (leaving ? 'Sắp tan ca' : 'Sắp vào ca')
     : leaving ? 'Bạn chưa chấm ra' : 'Bạn chưa chấm vào';
