@@ -23,7 +23,7 @@ import { employeeLeave, requestLeave, reviewLeave } from './leave';
 import { resetEmployeePassword } from './password-reset';
 import { requireWorkingDay } from './approved-leave';
 import type { Assignment, Attendance, AttendanceRequest } from '../../../packages/types';
-import { adjustmentBaseVersion, openFirstShift, requestedTimesFit, validForgotCheckout } from '../../../packages/shared/attendance';
+import { adjustmentBaseVersion, requestedTimesFit, validForgotCheckout } from '../../../packages/shared/attendance';
 import {
   action, employeeAdjustmentForm, adminAdjustmentForm, assertionFinish, assignmentForm, attendanceDeleteForm, dateRange, decisionForm, employeeForm, employeePasswordReset, employeeUpdate, enrollFinish,
   enrollOptions, id, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, reason, rescheduleForm, rotationSaveForm, scheduleConfig, settingsForm, shiftForm,
@@ -176,15 +176,7 @@ export function createApp(deps: Dependencies = { database, authenticate }) {
   });
   app.get('/v1/employee/home', async c => {
     await approved(c.var.db, c.var.actor.user, await binding(c));
-    const now = iso();
-    const uid = c.var.actor.user.id;
-    const work = await workState(c.var.db, uid, now);
-    const first = openFirstShift(work.assignments, work.records, now);
-    if (!first) return c.json(work);
-    const request = await c.var.db.get<AttendanceRequest>('attendanceRequests/' + first.shift.id);
-    const pendingCheckout = request?.userId === uid && request.status === 'pending'
-      ? { id: request.id, checkOut: request.checkOut, forgotCheckout: request.forgotCheckout } : undefined;
-    return c.json({ ...work, pendingCheckout });
+    return c.json(await workState(c.var.db, c.var.actor.user.id, iso(), true));
   });
   app.get('/v1/employee/leave', async c => c.json(await employeeLeave(c.var.db, c.var.actor, await binding(c))));
   app.post('/v1/employee/leave', async c => c.json(await requestLeave(c.var.db, c.var.actor, await binding(c), await body(c, leaveForm)), 201));

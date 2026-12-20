@@ -74,6 +74,7 @@ export function Table({ headers, rows, empty, mobileCards = false }: {
 }
 export type Field = {
   name: string; label: string; type?: string; value?: string | number | boolean; required?: boolean;
+  min?: number; max?: number;
   placeholder?: string; options?: { label: string; value: string }[]; emptyOption?: string; minLength?: number; maxLength?: number; autoComplete?: string;
 };
 export function Fields({ fields }: { fields: Field[] }) {
@@ -84,7 +85,7 @@ export function Fields({ fields }: { fields: Field[] }) {
         <option value="">{f.emptyOption ?? 'Chọn ' + f.label.toLowerCase()}</option>{f.options.map(o => <option value={o.value} key={o.value}>{o.label}</option>)}
       </select> : f.type === 'textarea'
         ? <textarea name={f.name} placeholder={f.placeholder} defaultValue={String(f.value ?? '')} minLength={f.minLength} maxLength={f.maxLength ?? 400} required={f.required !== false} />
-        : <input name={f.name} type={f.type ?? 'text'} placeholder={f.placeholder} defaultValue={String(f.value ?? '')} minLength={f.minLength} maxLength={f.maxLength} autoComplete={f.autoComplete} required={f.required !== false} />}
+        : <input name={f.name} min={f.min} max={f.max} type={f.type ?? 'text'} placeholder={f.placeholder} defaultValue={String(f.value ?? '')} minLength={f.minLength} maxLength={f.maxLength} autoComplete={f.autoComplete} required={f.required !== false} />}
     </>}
   </label>)}</>;
 }

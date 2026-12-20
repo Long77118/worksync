@@ -1,4 +1,5 @@
-import { assignmentKey, flexibleBreakAfter, flexibleBreakWarning, monthDates, recordStatus, workDate } from '../../../packages/shared/attendance';
+import { breakWarning } from '../../../packages/shared/attendance-policy';
+import { assignmentKey, flexibleBreakAfter, monthDates, recordStatus, workDate } from '../../../packages/shared/attendance';
 import type { MonthlyTimesheet } from '../../../packages/types';
 
 export interface TimesheetScope { team: string; employeeId: string }
@@ -35,8 +36,8 @@ export function reconcileMonth(data: MonthlyTimesheet, scope: TimesheetScope) {
     if (!source || !selected.has(source.userId)) return [];
     const onLeave = approved.has(assignmentKey(source.userId, source.date));
     if (onLeave && !record && !request) return [];
-    const status = shift ? recordStatus(record, shift, data.generatedAt) : undefined;
     const preceding = assignmentKey(source.userId, source.date);
+    const status = shift ? recordStatus(record, shift, data.generatedAt, [], records.get(preceding)) : undefined;
     const rest = shift && flexibleBreakAfter(shift, assignments.get(preceding), record, records.get(preceding));
     const flagged = !shift || onLeave || Boolean(request) || Boolean(rest?.exceeded)
       || status === 'missing-in' || status === 'missing-out' || status === 'working';
@@ -49,7 +50,7 @@ export function reconcileMonth(data: MonthlyTimesheet, scope: TimesheetScope) {
       worked: record?.checkOut ? record.workedMinutes : undefined, late: record?.lateMinutes,
       early: record?.checkOut ? record.earlyMinutes : undefined, overtime: record?.checkOut ? record.overtimeMinutes : undefined,
       status: (status ? statusLabels[status] : 'Thiếu lịch phân ca') + (onLeave ? ' · Trùng nghỉ đã duyệt' : '')
-        + (rest?.exceeded ? ' · ' + flexibleBreakWarning : ''),
+        + (rest?.exceeded ? ' · ' + breakWarning(records.get(preceding)) : ''),
       breakMinutes: rest?.minutes,
       adjustment: request ? 'Chờ điều chỉnh' : record?.adjusted ? 'Đã điều chỉnh' : '',
       flagged,

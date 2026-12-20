@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react';
 import { playChime, vibrate } from './notification-effects';
 import { Bell, Coffee } from 'lucide-react';
-import { assignmentKey, flexibleBreakMinutes, MINUTE } from '../../../packages/shared/attendance';
+import { policyOf } from '../../../packages/shared/attendance-policy';
+import { assignmentKey, MINUTE } from '../../../packages/shared/attendance';
 import { breakRules, breakState, localHour } from '../../../packages/shared/reminders';
 import type { NotificationSettings } from '../../../packages/shared/notifications';
 import type { EmployeeHome } from '../../../packages/types';
@@ -55,6 +56,7 @@ export function ShiftReminder({ hideFixed, settings, home, view, now, blocked, b
     const first = home.records.find(r => r.assignmentId === assignmentKey(middle.shift.userId, middle.shift.date));
     const pause = breakState(middle.shift, first, middle.row, epoch);
     if (pause && pause.deadline >= pause.opens && pause.deadline < pause.closes) {
+      const { breakMinutes } = policyOf(first);
       const left = pause.remaining;
       const level = left <= 0 ? 'late' : left <= 10 * MINUTE ? 'soon' : left <= 30 * MINUTE ? 'watch' : 'rest';
       const elapsed = Math.floor((epoch - pause.start) / MINUTE);
@@ -65,9 +67,9 @@ export function ShiftReminder({ hideFixed, settings, home, view, now, blocked, b
           <time role="timer" aria-label="Thời gian nghỉ còn lại">{countdown(left)}</time>
         </div>
         <LocalCue settings={settings} epoch={epoch} times={breakRules.map(rule => pause.deadline - rule.minutes * MINUTE)} />
-        <progress aria-label="Số phút đã nghỉ" value={Math.min(flexibleBreakMinutes, elapsed)} max={flexibleBreakMinutes}/>
+        <progress aria-label="Số phút đã nghỉ" value={Math.min(breakMinutes, elapsed)} max={breakMinutes}/>
         <div className="reminder-line">
-          <p>Đã nghỉ {elapsed}/{flexibleBreakMinutes} phút<br />Quay lại lúc <b>{localHour(pause.deadline)}</b>
+          <p>Đã nghỉ {elapsed}/{breakMinutes} phút<br />Quay lại lúc <b>{localHour(pause.deadline)}</b>
             {epoch < pause.opens && <> · Mở chấm vào lúc {localHour(pause.opens)}</>}</p>
           {ready && button('Vào ca giữa')}
         </div>

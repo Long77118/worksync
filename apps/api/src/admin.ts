@@ -2,10 +2,11 @@ import type { z } from 'zod';
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, LeaveRequest, MonthlyTimesheet, Network, NetworkIpPreview, NetworkPageData, Settings, Shift, User,
 } from '../../../packages/types';
+import { applyDailyPolicies, defaultAttendancePolicy, samePolicy } from '../../../packages/shared/attendance-policy';
 import { employeeAuthEmail } from '../../../packages/shared/accounts';
 import { needsAdditionalRange, replacementNetworkCidr } from '../../../packages/shared/network';
 import { adjustmentIsCurrent, checkoutRequestIsCurrent, assignmentFor, assignmentKey, assignmentOnDate, assignmentSlots, calculate, dayOffset, flexSlot, instant, matchesAttendanceTimes, monthDates, overlapsAssignment, requestedTimesFit } from '../../../packages/shared/attendance';
-import type { adminAdjustmentForm, assignmentForm, attendanceDeleteForm, decisionForm, employeeForm, employeeUpdate, networkForm, networkIpUpdate, rescheduleForm, shiftForm } from '../../../packages/validation';
+import type { adminAdjustmentForm, assignmentForm, attendanceDeleteForm, decisionForm, employeeForm, employeeUpdate, networkForm, networkIpUpdate, rescheduleForm, settingsForm, shiftForm } from '../../../packages/validation';
 import { saveAttendance, audit, currentActor, dated, datedWork, defaultSettings, flexibleBreakEnabled, requireSeparateWorkedTime, settingsPath } from './records';
 import { changeAccount, createAccount, lookupAccount, type Actor } from './identity';
 import { deviceRequestPath, deviceView, retire } from './device';
@@ -454,7 +455,11 @@ async function adjusted(tx: Transaction, uid: string, assignmentId: string, inpu
   }
   const now = iso();
   if (!requestedTimesFit(assignment, input.checkIn, input.checkOut, now)) throw conflict('Giờ điều chỉnh nằm ngoài ca hoặc ở tương lai.');
-  const row = calculate(assignment, input.checkIn, input.checkOut, true);
+  const existing = prior ? [prior] : await tx.getMany<Attendance>(assignmentSlots.map(slot =>
+    'attendance/' + assignmentKey(uid, assignment.date, slot)));
+  const settings = existing.some(Boolean) ? null : await tx.get<Settings>(settingsPath);
+  const [shift] = applyDailyPolicies([assignment], existing.filter((r): r is Attendance => !!r), settings?.attendancePolicy);
+  const row = calculate(shift, input.checkIn, input.checkOut, true);
   await requireSeparateWorkedTime(tx, row, now);
   return { row, prior };
 }
@@ -508,13 +513,17 @@ export function reviewAdjustment(db: Database, actor: Actor, id: string, input: 
     return result;
   });
 }
-export function saveSettings(db: Database, actor: Actor, settings: Partial<Settings>) {
+export function saveSettings(db: Database, actor: Actor, input: z.infer<typeof settingsForm>) {
   return db.transaction(async tx => {
     await currentActor(tx, actor, true);
     const prior = await tx.get<Settings>(settingsPath);
+    const settings: Partial<Settings> = 'attendancePolicy' in input ? { attendancePolicy: input.attendancePolicy } : input;
+    if ('expectedPolicy' in input && !samePolicy(prior?.attendancePolicy ?? defaultAttendancePolicy, input.expectedPolicy)) {
+      throw conflict('Chính sách đã thay đổi. Hãy tải lại trước khi lưu.');
+    }
     const updated = { ...(prior ?? defaultSettings), ...settings };
     tx.set(settingsPath, updated);
-    audit(tx, actor.user.id, 'settings.updated', 'main');
+    audit(tx, actor.user.id, 'settings.updated', 'main', settings.attendancePolicy ? JSON.stringify(settings.attendancePolicy) : '');
     if (settings.flexibleBreakEnabled !== undefined && settings.flexibleBreakEnabled !== Boolean(prior?.flexibleBreakEnabled)) {
       audit(tx, actor.user.id, settings.flexibleBreakEnabled ? 'shift.flex_enabled' : 'shift.flex_paused', 'main');
     }

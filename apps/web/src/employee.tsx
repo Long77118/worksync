@@ -9,7 +9,7 @@ import '@fontsource/nunito/vietnamese-800.css';
 import './employee.css';
 import type { Assignment, Attendance, AttendanceRequest, EmployeeHome, LeaveRequest, Session } from '../../../packages/types';
 import { employeePasswordMin, passwordMax } from '../../../packages/shared/accounts';
-import { dayOffset, duration, flexibleBreakWarning, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
+import { dayOffset, duration, MINUTE, workDate, workedFrom } from '../../../packages/shared/attendance';
 import { errorText, type Client, UIError } from './client';
 import { adjustmentFields, adjustmentInput } from './adjustment-form';
 import { taskBadge, unlockSound } from './notification-effects';
@@ -103,13 +103,13 @@ export function ShiftList({ shifts, today, ready, noticeId, onAdjust }: {
   onAdjust(shift: Assignment, row?: Attendance): void;
 }) {
   if (!shifts.length) return <Empty>Lịch hôm nay đang trống.</Empty>;
-  return <ul className="employee-shifts" aria-label="Các ca hôm nay">{shifts.map(({ shift, row, longBreak, status, opens }, index) => (
+  return <ul className="employee-shifts" aria-label="Các ca hôm nay">{shifts.map(({ shift, row, breakWarning, status, opens }, index) => (
     <li key={shift.id} data-color={index % 3}>
       <span className="employee-shift-number" aria-label={'Ca ' + (shift.slot ?? index + 1)}>{shift.slot ?? index + 1}</span>
       <div className="employee-shift-info"><strong>{shift.name}</strong>
         <p>{shiftHours(shift)}{shift.date !== today ? ' · Ngày công ' + dd(shift.date) : ''}</p>
         {row?.checkIn && <p>Vào {hm(row.checkIn)}{row.checkOut && ' · Ra ' + hm(row.checkOut)}</p>}
-        {longBreak && <p className="employee-shift-warning">{flexibleBreakWarning}</p>}
+        {breakWarning && <p className="employee-shift-warning">{breakWarning}{!row && ' · Gửi điều chỉnh để quản trị viên kiểm tra.'}</p>}
         {status === 'missing-out' && <p className="employee-shift-warning">Bạn chưa chấm ra ca</p>}
         {shift.id !== noticeId && (status === 'missing-in' || status === 'missing-out') && <button className="link-button" type="button" onClick={() => onAdjust(shift, row)}>Gửi điều chỉnh</button>}
       </div>
@@ -361,7 +361,7 @@ function HistoryPage({ client, session, open, refresh }: Props) {
           const row = byId.get(shift.id);
           return <li key={shift.id}><article aria-label={shiftLabel(shift) + ' ngày ' + dd(shift.date)}>
             <div className="history-shift-head"><div><h3>{shiftLabel(shift)}</h3><p>{!selected && dd(shift.date) + ' · '}{shiftHours(shift)}</p></div>
-              <Status code={statusFor(shift, row, session.now)} /></div>
+              <Status code={statusFor(shift, byId, session.now)} /></div>
             <dl className="history-stamps"><div><dt>Giờ vào</dt><dd>{hm(row?.checkIn)}</dd></div><div><dt>Giờ ra</dt><dd>{hm(row?.checkOut)}</dd></div>
               <div><dt>Giờ đã ghi</dt><dd>{row?.checkOut ? duration(row.workedMinutes) : '—'}</dd></div></dl>
             {data.requests.some(request => request.id === shift.id && request.status === 'pending')

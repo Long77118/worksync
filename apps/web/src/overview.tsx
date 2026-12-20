@@ -3,7 +3,7 @@ import {
   Smartphone, Timer, UserCheck, UserRoundX, UsersRound, type LucideIcon,
 } from 'lucide-react';
 import { useState } from 'react';
-import { dayOffset, recordStatus, workDate } from '../../../packages/shared/attendance';
+import { assignmentKey, dayOffset, recordStatus, workDate } from '../../../packages/shared/attendance';
 import type { AdminSnapshot, Assignment, Attendance, Session, User } from '../../../packages/types';
 import { Avatar, Badge, dd, Empty, hm, longDate, PageTitle, shiftLabel, Table } from './ui';
 
@@ -37,8 +37,9 @@ export const auditLabel: Record<string, string> = {
   'notification.config_updated': 'đã chỉnh lịch nhắc chấm công', 'notification.template_created': 'đã thêm mẫu thông báo',
   'notification.template_updated': 'đã sửa mẫu thông báo', 'notification.template_deleted': 'đã xóa mẫu thông báo',
 };
-export function statusFor(shift: Assignment, row: Attendance | undefined, now: string, assignments?: Assignment[]) {
-  const status = recordStatus(row, shift, now, assignments);
+export function statusFor(shift: Assignment, records: ReadonlyMap<string, Attendance>, now: string) {
+  const row = records.get(shift.id);
+  const status = recordStatus(row, shift, now, [], records.get(assignmentKey(shift.userId, shift.date)));
   return row?.lateMinutes && (status === 'closed' || status === 'working') ? 'late' : status;
 }
 export function Status({ code }: { code: string }) {
@@ -104,7 +105,7 @@ export function Overview({ snapshot, session, navigate }: { snapshot: AdminSnaps
   const late = rows.filter(r => r.lateMinutes > 0).length;
   const closed = rows.filter(r => r.checkOut).length;
   const pending = [...snapshot.deviceRequests, ...snapshot.attendanceRequests, ...snapshot.leaveRequests].filter(r => r.status === 'pending').length;
-  const missing = assigned.filter(shift => recordStatus(byId.get(shift.id), shift, session.now).startsWith('missing')).length;
+  const missing = assigned.filter(shift => statusFor(shift, byId, session.now).startsWith('missing')).length;
   const activities = snapshot.audits.slice(0, 4);
   return <>
     <PageTitle title="Tổng quan" subtitle={snapshot.settings.workplaceName}>
@@ -138,7 +139,7 @@ export function Overview({ snapshot, session, navigate }: { snapshot: AdminSnaps
     </div>
     <section className="card"><div className="card-head"><div><h2>Chấm công hôm nay</h2><p>Ca làm được phân trong ngày</p></div><button className="button" onClick={() => navigate('attendance')}>Xem tất cả <ArrowRight size={15} /></button></div>
       <Table mobileCards headers={['Nhân viên', 'Ca làm việc', 'Giờ vào', 'Giờ ra', 'Trạng thái']} rows={assigned.slice(0, 6).map((a, i) => ({
-        key: a.id, cells: [<Person user={snapshot.staff.find(u => u.id === a.userId)} fallback={a.userId} index={i} />, shiftLabel(a), hm(byId.get(a.id)?.checkIn), hm(byId.get(a.id)?.checkOut), <Status code={statusFor(a, byId.get(a.id), session.now)} />],
+        key: a.id, cells: [<Person user={snapshot.staff.find(u => u.id === a.userId)} fallback={a.userId} index={i} />, shiftLabel(a), hm(byId.get(a.id)?.checkIn), hm(byId.get(a.id)?.checkOut), <Status code={statusFor(a, byId, session.now)} />],
       }))} />
     </section>
   </>;

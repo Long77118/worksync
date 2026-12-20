@@ -7,6 +7,7 @@ import { digest, hmac, verifyFirebase } from '../../apps/api/src/crypto';
 import type { Device, Credential, Env } from '../../apps/api/src/models';
 import type { Database, Query, Transaction } from '../../apps/api/src/store';
 import { adjustmentBaseVersion, assignmentFor, assignmentKey, calculate, dayOffset, flexibleBreakAfter, instant } from '../../packages/shared/attendance';
+import { defaultAttendancePolicy as defaults } from '../../packages/shared/attendance-policy';
 import { employeeAuthEmail } from '../../packages/shared/accounts';
 import { builtInTemplates, defaultNotificationConfig, type NotificationLog } from '../../packages/shared/notifications';
 import { runNotifications } from '../../apps/api/src/notifications';
@@ -604,18 +605,26 @@ describe('Thông báo nhắc chấm công', () => {
     await sendAt('08:15');
     expect(mockSend.mock.calls[0][2]).toMatchObject({ reminder: true, chime: true, vibration: true });
   });
-  async function takeBreak() {
+  async function takeBreak(breakMinutes?: number) {
     const early = assignmentFor({ id: 'early', name: 'Sáng', start: '07:00', end: '11:00', graceMinutes: 0,
       flex: { action: 'out', from: '07:00', to: '11:00', byPunch: true } }, employee.id, day);
     const middle = assignmentFor({ id: 'middle', name: 'Chiều', start: '13:00', end: '17:00', graceMinutes: 0,
       flex: { action: 'in', from: '13:00', to: '17:00', byPunch: true } }, employee.id, day, 2);
     db.data.set('shiftAssignments/' + early.id, early);
     db.data.set('shiftAssignments/' + middle.id, middle);
-    db.data.set('attendance/' + early.id, calculate(early, early.startsAt, null));
+    const shift = breakMinutes ? { ...early, policy: { ...defaults, breakMinutes } } : early;
+    db.data.set('attendance/' + early.id, calculate(shift, early.startsAt, null));
     clock('11:30');
     expect((await finish(await makeChallenge('out'))).status).toBe(200);
     return { early, middle };
   }
+  it('dùng hạn nghỉ 90 phút của ngày làm cho cả ba thông báo dù cài đặt hiện tại là 120 phút', async () => {
+    await takeBreak(90);
+    for (const time of ['12:45', '12:55', '13:00', '13:15', '13:30']) await sendAt(time);
+    expect(mockSend.mock.calls.map(call => call[2].title)).toEqual([
+      'Còn 15 phút nghỉ · 13:00', 'Còn 5 phút nghỉ · 13:00', 'Đã hết 90 phút nghỉ',
+    ]);
+  });
   it('nhắc theo giờ ra thực tế, chống trùng, dùng giờ Việt Nam và đúng ca giữa', async () => {
     await takeBreak();
     await sendAt('13:14');
@@ -1204,6 +1213,38 @@ describe('Đổi ngày ca đã phân', () => {
     expect(await db.get('shiftAssignments/' + assignmentKey(employee.id, tomorrow))).toBeNull();
   });
 });
+const setPolicy = (values: Partial<typeof defaults>, expectedPolicy = defaults) =>
+  api('/admin/settings', { as: 'adm', method: 'PUT', data: { attendancePolicy: { ...defaults, ...values }, expectedPolicy } });
+
+describe('Chính sách chấm công', () => {
+  it('chỉ admin được lưu, kiểm tra toàn bộ giới hạn và chống ghi đè cấu hình cũ', async () => {
+    expect((await api('/admin/settings', { method: 'PUT', data: { attendancePolicy: defaults, expectedPolicy: defaults } })).status).toBe(403);
+    for (const values of [{ earlyCheckInMinutes: -1 }, { earlyCheckInMinutes: 241 }, { breakMinutes: 0 },
+      { breakMinutes: 90.5 }, { lateCheckOutMinutes: 481 }]) expect((await setPolicy(values)).status).toBe(400);
+    const policy = { ...defaults, earlyCheckInMinutes: 15, lateCheckOutMinutes: 30 };
+    expect((await setPolicy(policy)).status).toBe(200);
+    expect((await setPolicy({ breakMinutes: 90 })).status).toBe(409);
+    expect((await api('/admin/settings', { as: 'adm', method: 'PUT', data: { flexibleBreakEnabled: true } })).status).toBe(200);
+    expect(await db.get('workplaces/main')).toMatchObject({ attendancePolicy: policy, flexibleBreakEnabled: true });
+    expect(await db.get('workplaces/main')).not.toHaveProperty('expectedPolicy');
+    expect((await setPolicy(defaults, policy)).status).toBe(200);
+  });
+  it('áp dụng mốc vào và ra ở cả bước cấp challenge và ghi công, giữ chính sách ngày đang làm', async () => {
+    const policy = { ...defaults, earlyCheckInMinutes: 15, lateCheckOutMinutes: 30 };
+    expect((await setPolicy(policy)).status).toBe(200);
+    const at = (time: string) => vi.setSystemTime(new Date(instant(day, time)));
+    at('07:44');
+    expect((await api('/employee/punch/options', { data: { action: 'in' } })).status).toBe(409);
+    at('07:45');
+    expect((await finish(await makeChallenge())).status).toBe(200);
+    expect((await setPolicy(defaults, policy)).status).toBe(200);
+    at('17:30');
+    const challenge = await makeChallenge('out');
+    at('17:31');
+    expect((await finish(challenge)).status).toBe(409);
+    expect(await db.get('attendance/' + assignment.id)).toMatchObject({ checkOut: null, policy });
+  });
+});
 describe('Chấm công nhiều ca', () => {
   const morning: Shift = { id: 'morning', name: 'Ca sáng', start: '08:00', end: '12:00', graceMinutes: 5 };
   const afternoon: Shift = { id: 'afternoon', name: 'Ca chiều', start: '14:00', end: '18:00', graceMinutes: 5 };
@@ -1229,7 +1270,8 @@ describe('Chấm công nhiều ca', () => {
     const home = await api('/employee/home');
     expect(await home.json()).toMatchObject({ assignments: [{ id: assignment.id, slot: 1 }, { id: afternoonKey, slot: 2 }] });
     expect(batch).toHaveBeenCalledTimes(1);
-    expect(batch.mock.calls[0][0]).toHaveLength(28);
+    expect(batch.mock.calls[0][0]).toHaveLength(29);
+    expect(batch.mock.calls[0][0]).toContain('workplaces/main');
     expect(batch.mock.calls[0][0]).toContain('notificationDaysOff/emp~' + day);
     expect(await punchAt('in', '07:50')).toMatchObject({ id: assignment.id, assignmentId: assignment.id, checkOut: null });
     expect(await punchAt('out', '12:00')).toMatchObject({ id: assignment.id, workedMinutes: 240 });
@@ -1551,7 +1593,7 @@ describe('Phân ca theo khung linh hoạt', () => {
     expect(await db.get('attendance/' + assignment.id)).toMatchObject({ missingOut: true, checkOut: null });
   });
 
-  it('quên ra ca linh hoạt không khởi động nghỉ giả, sau duyệt đối soát đúng 121 phút', async () => {
+  async function byPunchPair() {
     await toggle(true);
     for (const template of [first, second]) {
       const { id, ...data } = template;
@@ -1560,6 +1602,57 @@ describe('Phân ca theo khung linh hoạt', () => {
     }
     const a = await (await assign(first, 1)).json() as Assignment;
     const b = await (await assign(second, 2)).json() as Assignment;
+    return { a, b };
+  }
+  async function reportFirst() {
+    expect((await setPolicy({ allowPendingCheckout: true })).status).toBe(200);
+    const pair = await byPunchPair();
+    const row = await punchAt('in', '06:00');
+    clock('11:15');
+    const data = { assignmentId: row.id, checkIn: row.checkIn, checkOut: instant(day, '10:30'),
+      reason: 'Quên chấm ra khi nghỉ.', forgotCheckout: true };
+    expect((await api('/employee/adjustments', { data })).status).toBe(201);
+    return pair;
+  }
+  it('cho vào ca giữa khi chờ duyệt, không tự đóng ca đầu, đối soát đúng sau duyệt', async () => {
+    const { a, b } = await reportFirst();
+    const after = await punchAt('in', '11:30');
+    expect(after.id).toBe(b.id);
+    expect(await db.get('attendance/' + a.id)).toMatchObject({ missingOut: true, workedMinutes: 0, checkOut: null });
+    expect(await db.get('notificationBreaks/' + a.id)).toBeNull();
+    expect((await api('/admin/attendance-requests/' + a.id, { as: 'adm',
+      data: { approve: true, reason: 'Kiểm tra xong.' } })).status).toBe(200);
+    const saved = await db.get<Attendance>('attendance/' + a.id);
+    expect(flexibleBreakAfter(b, a, after, saved!)).toEqual({ minutes: 60, exceeded: false });
+    expect(await db.get('attendance/' + b.id)).toEqual(after);
+  });
+  it('đọc lại yêu cầu khi xác minh, không cho dùng challenge sau khi admin từ chối', async () => {
+    const { a, b } = await reportFirst();
+    const challenge = await makeChallenge();
+    expect((await api('/admin/attendance-requests/' + a.id, { as: 'adm',
+      data: { approve: false, reason: 'Cần đối soát lại.' } })).status).toBe(200);
+    expect((await finish(challenge)).status).toBe(409);
+    expect(await db.get('attendance/' + b.id)).toBeNull();
+    expect((await punchAt('in', '13:00')).id).toBe(b.id);
+  });
+  it('nghỉ 90 phút được vào đúng hạn, sau đó khóa khi admin chọn và giữ lịch nhắc theo ngày công', async () => {
+    const policy = { ...defaults, breakMinutes: 90, allowOverlongBreak: false };
+    expect((await setPolicy(policy)).status).toBe(200);
+    const { a, b } = await byPunchPair();
+    await punchAt('in', '06:00');
+    await punchAt('out', '11:00');
+    expect(await db.get('notificationBreaks/' + a.id)).toMatchObject({ dueAt: instant(day, '12:30') });
+    expect((await setPolicy(defaults, policy)).status).toBe(200);
+    clock('12:30');
+    const challenge = await makeChallenge();
+    clock('12:31');
+    expect((await finish(challenge)).status).toBe(409);
+    expect((await api('/employee/punch/options', { data: { action: 'in' } })).status).toBe(409);
+    expect(await db.get('attendance/' + b.id)).toBeNull();
+  });
+
+  it('quên ra ca linh hoạt không khởi động nghỉ giả, sau duyệt đối soát đúng 121 phút', async () => {
+    const { a, b } = await byPunchPair();
     const before = await punchAt('in', '06:00');
     clock('12:59');
     const data = { assignmentId: a.id, checkIn: before.checkIn, checkOut: instant(day, '11:00'),

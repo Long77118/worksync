@@ -29,7 +29,18 @@ export interface Shift {
   id: string; name: string; start: string; end: string; graceMinutes: number;
   flex?: FlexWindow;
 }
+export interface AttendancePolicy {
+  earlyCheckInMinutes: number;
+  lateCheckOutMinutes: number;
+  breakMinutes: number;
+  allowPendingCheckout: boolean;
+  allowOverlongBreak: boolean;
+}
+
 export interface Assignment {
+  // Runtime context for attendance decisions, never part of a shift template.
+  policy?: AttendancePolicy;
+  pendingEntryAt?: string;
   id: string; userId: string; shiftId: string; date: string; name: string;
   slot?: number; // Assignments stored before slot support are slot 1.
   startsAt: string; endsAt: string; graceMinutes: number;
@@ -68,6 +79,7 @@ export interface RotationChange {
 }
 export interface CheckedRotationPreview extends RotationPreview { confirmation: string }
 export interface Attendance {
+  policy?: AttendancePolicy;
   id: string; userId: string; date: string; assignmentId: string; shiftName: string;
   startsAt: string; endsAt: string; graceMinutes: number; checkIn: string; checkOut: string | null;
   workedMinutes: number; lateMinutes: number; earlyMinutes: number; overtimeMinutes: number;
@@ -92,7 +104,12 @@ export interface LeaveRequest {
 export interface Audit {
   id: string; actor: string; action: string; target: string; at: string; detail: string;
 }
-export interface Settings { workplaceName: string; address: string; flexibleBreakEnabled?: boolean }
+export interface Settings {
+  workplaceName: string;
+  address: string;
+  flexibleBreakEnabled?: boolean;
+  attendancePolicy?: AttendancePolicy;
+}
 export interface Session {
   user: User; now: string; device: DeviceView | null; deviceAccess: boolean;
   hasApprovedDevice: boolean; hasPendingDevice: boolean;

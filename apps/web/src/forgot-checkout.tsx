@@ -18,7 +18,7 @@ export function ForgotCheckout({ notice, client, open, canPunch, online, blocked
   client: Client; open(content: ModalContent): void; canPunch: boolean; online: boolean; blocked: boolean;
   busy: boolean; confirming: boolean; punch(): void; now: string;
 }) {
-  const { shift, row, pending, opens } = notice;
+  const { shift, row, pending, opens, next } = notice;
   function report() {
     open({
       title: 'Bổ sung giờ ra ca đầu', submit: 'Gửi yêu cầu', success: 'Đã gửi giờ ra để quản trị viên duyệt.',
@@ -42,7 +42,8 @@ export function ForgotCheckout({ notice, client, open, canPunch, online, blocked
       {pending ? 'Ca đầu đang chờ duyệt' : 'Bạn chưa chấm ra ca đầu'}
     </strong></div>
     <p><b>{shift.name}</b> · Đã vào {hm(row.checkIn)}{pending?.forgotCheckout && pending.checkOut && <> · Đề xuất ra {hm(pending.checkOut)}</>}</p>
-    <p>{pending ? canPunch && pending.forgotCheckout ? 'Nếu đã nghỉ, bạn không cần chấm ra thêm. Chấm ra ngay sẽ ghi giờ hiện tại.' : 'Giờ công ca này sẽ được cập nhật sau khi duyệt.'
+    <p>{next.pendingEntryAt && now < next.startsAt ? 'Bạn có thể chấm vào ca giữa ngay. Giờ ra ca đầu vẫn cần được duyệt.'
+      : pending ? canPunch && pending.forgotCheckout ? 'Nếu đã nghỉ, bạn không cần chấm ra thêm. Chấm ra ngay sẽ ghi giờ hiện tại.' : 'Giờ công ca này sẽ được cập nhật sau khi duyệt.'
       : canPunch ? 'Bạn vẫn đang làm hay đã nghỉ giữa ca?' : 'Hãy bổ sung giờ ra thực tế để quản trị viên duyệt.'}
       {now < opens && <> Nếu chưa có giờ ra, ca sau mở chấm vào lúc <b>{hm(opens)}</b>.</>}</p>
     {(!pending || canPunch) && <div className="reminder-line">

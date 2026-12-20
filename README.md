@@ -26,12 +26,28 @@ Xem [chuyển dữ liệu staging sang D1](docs/staging.md#chuyển-staging-sang
 3. Khởi tạo quản trị viên bằng `npm run admin:init -- PROJECT_ID ADMIN_EMAIL "Tên quản trị viên"`.
 4. Sau khi triển khai, đăng nhập bằng quản trị viên, thêm mạng đầu tiên, tạo ca, tạo nhân viên và phân ca. Nhân viên đăng ký passkey, sau đó quản trị viên duyệt thiết bị.
 
+## Chính sách chấm công
+
+Trong **Cài đặt → Chính sách chấm công**, chọn **Chỉnh chính sách**. Nút **Xem và khôi phục mặc định** mở lại các giá trị gốc để xem trước. Chỉ khi bấm **Lưu chính sách** thì cấu hình mới có hiệu lực.
+
+| Quy tắc | Mặc định | Phạm vi |
+|---|---|---|
+| Chấm vào sớm | 60 phút | 0–240 phút |
+| Chấm ra muộn | 240 phút | 0–480 phút |
+| Nghỉ giữa ca linh hoạt | 120 phút | 15–480 phút |
+| Vào ca giữa sớm khi chờ duyệt giờ ra | Tắt | Chỉ áp dụng cho cặp ca theo giờ thực tế |
+| Chấm vào sau khi quá hạn nghỉ | Bật | Tắt để yêu cầu điều chỉnh nếu đã quá hạn |
+
+Mỗi nhân viên giữ chính sách tại lượt ghi công đầu tiên của ngày đó. Dữ liệu trước khi có tính năng này dùng mặc định. Các mốc vào sớm và ra muộn không thay thế khung giờ linh hoạt đã đặt. Giờ được phép chấm vào sớm không làm tăng số phút tính công ca cố định.
+
+Khi bật vào ca giữa sớm, nhân viên cần gửi **Tôi quên chấm ra** trên trang chủ. Worker chỉ mở sớm nếu giờ ra đề xuất hợp lệ, yêu cầu vẫn chờ duyệt và bản ghi chưa thay đổi. Lượt vào ca giữa vẫn cần xác minh mạng, thiết bị và passkey. Chỉ sau khi quản trị viên duyệt giờ ra ca đầu mới tính thời gian nghỉ. Nếu từ chối sau khi đã chấm vào ca giữa, lượt vào vẫn được giữ.
+
 ## Phân ca linh hoạt quanh giờ nghỉ
 
 1. Trong **Cài đặt → Phân ca linh hoạt**, chọn **Bật**. Tính năng mặc định tạm dừng.
-2. Trong **Ca làm việc**, tạo mẫu **Ra ca đầu (ca 1)** và mẫu **Vào ca giữa (ca 2)**. Để trống cả hai ô giờ nếu chỉ dùng mốc nghỉ 120 phút. Khi đó ca 2 mở ngay sau lượt ra ca 1. Nếu thiếu lượt ra ca 1, ca 2 mở từ giờ vào theo lịch. Bạn cũng có thể nhập đủ hai mốc cho từng khung, ví dụ khung ra 10:30–11:30 và khung vào 12:30–13:30. Các ca cùng ngày phải tách nhau.
+2. Trong **Ca làm việc**, tạo mẫu **Ra ca đầu (ca 1)** và mẫu **Vào ca giữa (ca 2)**. Để trống cả hai ô giờ nếu chỉ dùng mốc nghỉ của chính sách. Khi đó ca 2 mở ngay sau lượt ra ca 1. Theo mặc định, nếu thiếu lượt ra ca 1 thì ca 2 mở từ giờ vào theo lịch. Bạn cũng có thể nhập đủ hai mốc cho từng khung, ví dụ khung ra 10:30–11:30 và khung vào 12:30–13:30. Các ca cùng ngày phải tách nhau.
 3. Phân hai mẫu vào ca 1 và ca 2 cho nhân viên thử nghiệm. Lịch lặp yêu cầu cả hai mẫu cùng một ngày hoặc cùng một lượt A/B. Mốc giờ cuối của khung được tính hết phút hiển thị.
-4. Bảng công tháng cộng giờ của từng ca, hiển thị thời gian nghỉ ở dòng ca 2 và đánh dấu khi nghỉ quá 120 phút. Nếu ca 1 thiếu giờ ra, thời gian nghỉ để trống. Các mốc linh hoạt không dùng thông báo nhắc theo giờ mẫu. Mốc vào ca 1 và ra ca 2 vẫn có nhắc như ca thường.
+4. Bảng công tháng cộng giờ của từng ca, hiển thị thời gian nghỉ ở dòng ca 2 và đánh dấu khi nghỉ quá hạn của ngày công. Nếu ca 1 thiếu giờ ra, thời gian nghỉ để trống. Các mốc linh hoạt không dùng thông báo nhắc theo giờ mẫu. Mốc vào ca 1 và ra ca 2 vẫn có nhắc như ca thường.
 
 Nếu cần dừng thử nghiệm, chọn **Tạm dừng** trong **Cài đặt → Phân ca linh hoạt**. WorkSync ngừng phân mới và ngừng bổ sung lịch lặp có mẫu linh hoạt. Ca đã phân vẫn theo khung đã công bố và giờ chấm công đã ghi tiếp tục dùng để đối soát. Hãy xử lý các ca linh hoạt còn mở hoặc đã lên lịch trước khi quay về phiên bản phần mềm cũ vì phiên bản đó chỉ hiểu giờ cố định.
 
@@ -92,5 +108,5 @@ Kiểm thử E2E chạy bản demo trên Chromium desktop, Chromium với viewpo
 - Trong **Hồ sơ → Thông báo**, bật push và kiểm tra quyền trên đúng trình duyệt đã duyệt. Trạng thái sẵn sàng cho biết đăng ký trên trình duyệt khớp với máy chủ. Để kiểm tra hiển thị trên điện thoại, dùng **Gửi thông báo thử**. Nếu cần, chọn **Kết nối lại thông báo**. Thao tác này không thay đổi passkey.
 - Khi mở ứng dụng, trình duyệt đã được cấp quyền và có tùy chọn push đang bật sẽ thử đồng bộ đăng ký còn thiếu. Các trình duyệt yêu cầu thao tác trực tiếp có thể cần bấm kết nối lại. Không có hộp thoại xin quyền tự động.
 - Tùy chọn **Nhắc ca và đếm ngược trên trang chủ** hoạt động độc lập với push và lời chúc hoàn thành. Tắt hệ thống nhắc trong quản trị sẽ dừng cả nhắc ca và đếm ngược khi ứng dụng tải lại cấu hình.
-- Sáu mốc ca cố định giữ nguyên cấu hình của admin. Với cặp ca linh hoạt, sau khi chấm ra ca đầu, WorkSync dùng giờ thực tế cộng 120 phút để tính hạn quay lại. Ví dụ ra lúc 11:30 thì các mốc nhắc là 13:15, 13:25 và 13:30. Nếu hạn nằm ngoài khung được phép chấm vào ca giữa, ứng dụng ưu tiên khung giờ đã cấu hình và bỏ lời nhắc 120 phút. Không gửi thêm sau khi đã chấm vào hay được duyệt nghỉ.
+- Sáu mốc ca cố định giữ nguyên cấu hình của admin. Với cặp ca linh hoạt, sau khi chấm ra ca đầu, WorkSync dùng giờ thực tế cộng thời lượng nghỉ của ngày công để tính hạn quay lại. Ví dụ với mặc định 120 phút, ra lúc 11:30 thì các mốc nhắc là 13:15, 13:25 và 13:30. Nếu hạn nằm ngoài khung được phép chấm vào ca giữa, ứng dụng ưu tiên khung giờ đã cấu hình và bỏ lời nhắc hết giờ nghỉ. Không gửi thêm sau khi đã chấm vào hay được duyệt nghỉ.
 - Worker lưu mốc nghỉ trong `notificationBreaks` cùng giao dịch ghi công hoặc điều chỉnh. Cron dùng chỉ mục `dueAt` sẵn có và dọn mốc cũ sau một ngày. Không cần đổi schema D1 hoặc chuyển đổi dữ liệu. Lượt nghỉ đã bắt đầu trước khi cập nhật vẫn có đồng hồ trên trang chủ nhưng chưa được lập lịch push mới.

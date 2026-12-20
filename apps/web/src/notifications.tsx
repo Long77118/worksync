@@ -234,7 +234,7 @@ export function AdminNotifications({ client, open, notify, person }: {
         <dl className="details">{reminderRules.map(rule => <div className="notification-offset" key={rule.id}>
           <dt>{rule.label}</dt><dd>{data.config.offsets[rule.id]} phút</dd>
         </div>)}</dl>
-        <p>Ca linh hoạt được nhắc khi còn 15 phút, 5 phút và khi hết 120 phút nghỉ tính từ lúc chấm ra ca đầu. Các mốc này cố định.</p>
+        <p>Ca linh hoạt được nhắc khi còn 15 phút, 5 phút và khi hết giờ nghỉ. Đổi thời lượng nghỉ trong Cài đặt → Chính sách chấm công.</p>
       </section>
       <div className="notification-library">
       <section className="card employee-card">

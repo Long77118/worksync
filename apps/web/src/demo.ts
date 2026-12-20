@@ -1,7 +1,8 @@
 import {
-  adjustmentBaseVersion, adjustmentIsCurrent, checkoutRequestIsCurrent, openFirstShift, validForgotCheckout, assignmentFor, assignmentKey, assignmentOnDate, assignmentStartsAt, calculate, chooseAction, dayOffset, flexSlot, instant, matchesAttendanceTimes, missedCheckouts, overlapsAssignment,
+  adjustmentBaseVersion, adjustmentIsCurrent, checkoutRequestIsCurrent, openFirstShift, validForgotCheckout, assignmentFor, assignmentKey, assignmentOnDate, assignmentStartsAt, calculate, employeeWork, dayOffset, flexSlot, instant, matchesAttendanceTimes, missedCheckouts, overlapsAssignment,
   monthDates, recordsWithMissingOut, requestedTimesFit, workedOverlap, workDate, workDates,
 } from '../../../packages/shared/attendance';
+import { applyDailyPolicies, defaultAttendancePolicy, samePolicy } from '../../../packages/shared/attendance-policy';
 import { canonicalCidr, matchNetwork, needsAdditionalRange, replacementNetworkCidr } from '../../../packages/shared/network';
 import { checkedRotationPreview, legacyRotationIssue, lockedRotationIssue, manualRotationIssue, overlappingRotationPhase, planRotation, rotationHorizon, scheduleActiveOn, scheduleShiftIds, slotOverrideKey, usesFlexibleBreak, validFlexibleBreakSchedule } from '../../../packages/shared/rotations';
 import type {
@@ -186,7 +187,9 @@ export function demoClient(): Client {
     const dates = workDates(time);
     const assignments = data.assignments.filter(x => x.userId === uid && dates.includes(x.date) && !leaveApproved(uid, x.date));
     const records = data.attendance.filter(x => x.userId === uid && dates.includes(x.date));
-    return { assignments, records, ...chooseAction(assignments, records, time) };
+    const first = openFirstShift(assignments, records, time);
+    const request = data.attendanceRequests.find(r => r.id === first?.shift.id);
+    return employeeWork(applyDailyPolicies(assignments, records, data.settings.attendancePolicy), records, time, request);
   };
   const network = () => matchNetwork(data.sourceIp, data.networks);
   function networkPage(): NetworkPageData {
@@ -220,7 +223,8 @@ export function demoClient(): Client {
     if (request && !checkoutRequestIsCurrent(request, shift, prior)) {
       throw new UIError('Bảng công đã thay đổi hoặc yêu cầu cũ thiếu dữ liệu đối chiếu. Hãy xem bảng công trước khi từ chối hoặc ghi điều chỉnh mới.');
     }
-    const row = calculate(shift, input.checkIn, input.checkOut, true);
+    const [effective] = applyDailyPolicies([shift], data.attendance, data.settings.attendancePolicy);
+    const row = calculate(effective, input.checkIn, input.checkOut, true);
     requireSeparateWorkedTime(row, true);
     data.attendance = [...data.attendance.filter(x => x.id !== row.id), row];
     addAudit('attendance.adjusted', row.id, input.reason);
@@ -252,14 +256,10 @@ export function demoClient(): Client {
       const lookahead = to ? dayOffset(to, 2) : undefined;
       const shifts = data.assignments.filter(row => scope(row) && (inRange(row.date) || (to && lookahead && row.date > to && row.date <= lookahead)));
       const records = data.attendance.filter(row => scope(row) && inRange(row.date));
-      return { records: recordsWithMissingOut(records, shifts, now()), assignments: shifts.filter(row => inRange(row.date)) };
+      const schedule = applyDailyPolicies(shifts, data.attendance, data.settings.attendancePolicy);
+      return { records: recordsWithMissingOut(records, schedule, now()), assignments: schedule.filter(row => inRange(row.date)) };
     };
-    if (path.pathname === '/employee/home') {
-      const home = work();
-      const first = openFirstShift(home.assignments, home.records, now());
-      const pendingCheckout = data.attendanceRequests.find(r => r.id === first?.shift.id && r.status === 'pending');
-      return { ...home, pendingCheckout } as T;
-    }
+    if (path.pathname === '/employee/home') return work() as T;
     if (path.pathname === '/employee/leave') {
       if (role !== 'employee' || !access()) throw new UIError('Cần đăng nhập trên thiết bị nhân viên đã được duyệt.');
       const uid = user().id;
@@ -303,10 +303,11 @@ export function demoClient(): Client {
       const { from, to } = monthDates(month);
       const within = ({ date }: { date: string }) => date >= from && date <= to;
       const generatedAt = now();
+      const schedule = applyDailyPolicies(data.assignments, data.attendance, data.settings.attendancePolicy);
       const result: MonthlyTimesheet = {
         month, generatedAt, staff: data.staff.map(({ id, name, team, createdAt, deletedAt }) => ({ id, name, team, createdAt, deletedAt })),
-        assignments: data.assignments.filter(within),
-        records: recordsWithMissingOut(data.attendance.filter(within), data.assignments, generatedAt),
+        assignments: schedule.filter(within),
+        records: recordsWithMissingOut(data.attendance.filter(within), schedule, generatedAt),
         pendingAdjustments: data.attendanceRequests.filter(row => within(row) && row.status === 'pending').map(({ id, userId, date }) => ({ id, userId, date })),
         approvedLeave: data.leaveRequests.filter(row => within(row) && row.status === 'approved').map(({ userId, date }) => ({ userId, date })),
       };
@@ -577,7 +578,12 @@ export function demoClient(): Client {
     } else if (collection === 'settings') {
       const parsed = settingsForm.safeParse(input);
       if (!parsed.success) throw new UIError('Dữ liệu gửi chưa đúng định dạng.');
-      data.settings = { ...data.settings, ...parsed.data };
+      if ('expectedPolicy' in parsed.data) {
+        if (!samePolicy(data.settings.attendancePolicy ?? defaultAttendancePolicy, parsed.data.expectedPolicy)) {
+          throw new UIError('Chính sách đã thay đổi. Hãy tải lại trước khi lưu.');
+        }
+        data.settings.attendancePolicy = parsed.data.attendancePolicy;
+      } else data.settings = { ...data.settings, ...parsed.data };
     }
     else throw new UIError('Không tìm thấy chức năng trong bản demo.');
     addAudit(collection + '.updated', id ?? collection, typeof input.reason === 'string' ? input.reason : '');

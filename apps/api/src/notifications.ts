@@ -1,6 +1,6 @@
 import type { Assignment, Attendance, User } from '../../../packages/types';
 import { breakMessage, breakTitle, breakRules, breakState, shiftTitle, type BreakRule } from '../../../packages/shared/reminders';
-import { assignmentKey, flexibleBreakMinutes, MINUTE, workDate } from '../../../packages/shared/attendance';
+import { assignmentKey, blockedByBreak, MINUTE, recordStatus, workDate } from '../../../packages/shared/attendance';
 import {
   builtInTemplates, completedWorkDate, defaultNotificationConfig, defaultNotificationPreferences, reminderRules,
   type NotificationConfig, type NotificationGroup, type NotificationLog, type NotificationPreferences,
@@ -37,7 +37,7 @@ interface Job extends Candidate {
   state: 'sending' | 'retry' | 'done'; attempt: number; nextAt?: string; template: NotificationTemplate;
 }
 interface Completed { template: NotificationTemplate }
-interface Delivery { inApp: boolean; chime?: boolean; vibration?: boolean; job: Job; subscription: StoredSubscription; subscriptionPath: string; ttl: number }
+interface Delivery { breakDeadline?: number; inApp: boolean; chime?: boolean; vibration?: boolean; job: Job; subscription: StoredSubscription; subscriptionPath: string; ttl: number }
 type DeliveryResult = PushResult & { skipped?: boolean };
 const timestamp = (ms: number) => new Date(ms).toISOString();
 const dueTime = (anchor: string, rule: ReminderRule, config: NotificationConfig) =>
@@ -79,7 +79,7 @@ export function reminderStillApplies(rule: ReminderRule, shift: Assignment, row:
   if (rule.group === 'before-in') return now < shift.startsAt && !row?.checkIn;
   if (rule.group === 'missed-in') return now < shift.endsAt && !row?.checkIn;
   if (rule.group === 'before-out') return now < shift.endsAt && Boolean(row?.checkIn && !row.checkOut);
-  return Boolean(row?.checkIn && !row.checkOut);
+  return Boolean(row && recordStatus(row, shift, now) === 'working');
 }
 
 async function readDocuments(db: Reader, paths: string[]) {
@@ -121,7 +121,8 @@ function reminderPlan(c: Candidate, shift: Assignment | null, docs: <T>(path: st
   const pause = breakRules.find(r => r.id === c.ruleId);
   const before = docs<Attendance>(breakSource(c));
   const state = breakState(shift, before, row, Date.parse(now));
-  if (!pause || before?.checkOut !== c.anchor || !state || state.deadline < state.opens || state.deadline >= state.closes) return;
+  if (!pause || before?.checkOut !== c.anchor || !state || state.deadline < state.opens || state.deadline >= state.closes
+    || blockedByBreak(shift, before, Date.parse(now))) return;
   return { pause, deadline: state.deadline, scheduledAt: state.deadline - pause.minutes * MINUTE };
 }
 
@@ -205,7 +206,7 @@ async function claimDeliveries(db: Database, candidates: Candidate[], templates:
       const chosen = previous || !plan.rule ? null : chooseNotification(templates, plan.rule.group, prefs.tone, history, now);
       let template = previous?.template;
       if (!template && plan.pause) template = {
-        id: plan.pause.id, group: 'before-in', tone: prefs.tone, ...breakMessage(plan.pause, plan.deadline, prefs.tone, epoch),
+        id: plan.pause.id, group: 'before-in', tone: prefs.tone, ...breakMessage(plan.pause, plan.deadline, prefs.tone, epoch, Date.parse(candidate.anchor)),
       };
       if (chosen && plan.rule) template = {
         ...chosen.template, title: shiftTitle(plan.rule, plan.shift, config.offsets[plan.rule.id]),
@@ -222,7 +223,7 @@ async function claimDeliveries(db: Database, candidates: Candidate[], templates:
         continue;
       }
       tx.set(jobPath(job.id), job, !previous);
-      deliveries.push({ job, inApp: prefs.reminders !== false, chime: prefs.chime, vibration: prefs.vibration, subscription, subscriptionPath: key, ttl: Math.ceil((scheduledAt + retryWindow - epoch) / 1000) });
+      deliveries.push({ job, breakDeadline: plan.deadline, inApp: prefs.reminders !== false, chime: prefs.chime, vibration: prefs.vibration, subscription, subscriptionPath: key, ttl: Math.ceil((scheduledAt + retryWindow - epoch) / 1000) });
     }
     for (const [uid, recent] of histories) tx.set(historyPath(uid), { id: uid, recent, updatedAt: now });
     return deliveries;
@@ -290,8 +291,8 @@ export async function runNotifications(db: Database, env: Env, now = iso(), send
       if (!eligible[index]) return { delivery, result: { accepted: false, skipped: true, detail: 'no_longer_eligible' } };
       const epoch = Date.parse(clock());
       const ttl = Math.min(delivery.ttl, Math.ceil((Date.parse(job.dueAt) + retryWindow - epoch) / 1000));
-      const title = job.ruleId.startsWith('break')
-        ? breakTitle(Date.parse(job.anchor) + flexibleBreakMinutes * MINUTE, epoch) : job.template.title;
+      const title = delivery.breakDeadline
+        ? breakTitle(delivery.breakDeadline, epoch, Date.parse(job.anchor)) : job.template.title;
       job.template = { ...job.template, title };
       const result = ttl > 0 ? await send(env, subscription, {
         title, message: job.template.message, tag: job.id, reminder: true, chime: delivery.chime, vibration: delivery.vibration,

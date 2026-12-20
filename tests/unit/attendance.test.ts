@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { assignmentFor, assignmentKey, calculate, chooseAction, flexibleBreakAfter, flexibleBreakWarning, instant, recordStatus, requestedTimesFit, workDate, workDates } from '../../packages/shared/attendance';
+import { defaultAttendancePolicy } from '../../packages/shared/attendance-policy';
+import { assignmentFor, assignmentKey, calculate, chooseAction, flexibleBreakAfter, instant, recordStatus, requestedTimesFit, workDate, workDates } from '../../packages/shared/attendance';
 import { assignmentForm, shiftForm } from '../../packages/validation';
 import { matchNetwork, normalizeCidr, sourceIp } from '../../apps/api/src/network';
 import type { Env } from '../../apps/api/src/models';
@@ -212,7 +213,14 @@ it('cộng riêng giờ từng ca, đánh dấu vượt 120 phút và xuất th�
   expect(report.employees).toMatchObject([{ worked: 450, flagged: 1 }]);
   expect(report.pendingRows).toMatchObject([{ id: middle.id, breakMinutes: 150, worked: 160, late: 0 }]);
   const detail = strFromU8(unzipSync(monthlyWorkbook(report))['xl/worksheets/sheet2.xml']);
-  expect(detail).toContain(flexibleBreakWarning);
+  expect(detail).toContain('Nghỉ giữa ca quá 120 phút');
+  const custom = { ...first, policy: { ...defaultAttendancePolicy, breakMinutes: 90 } };
+  const updated = reconcileMonth({
+    month: '2026-11', generatedAt: '2026-12-01T00:00:00.000Z',
+    staff: [], assignments: [morning, middle], records: [custom, middleAt('12:30')], pendingAdjustments: [], approvedLeave: [],
+  }, { team: '', employeeId: '' });
+  expect(updated.pendingRows).toMatchObject([{ id: middle.id, breakMinutes: 100, worked: 210 }]);
+  expect(strFromU8(unzipSync(monthlyWorkbook(updated))['xl/worksheets/sheet2.xml'])).toContain('Nghỉ giữa ca quá 90 phút');
   expect(detail).toContain('<c r="S7"><v>150</v></c>');
 });
 

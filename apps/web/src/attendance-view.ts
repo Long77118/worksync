@@ -1,4 +1,5 @@
-import { assignmentKey, checkInOpens, chooseAction, flexibleBreakAfter, recordStatus, workDate } from '../../../packages/shared/attendance';
+import { breakWarning } from '../../../packages/shared/attendance-policy';
+import { assignmentKey, blockedByBreak, checkInOpens, chooseAction, flexibleBreakAfter, recordStatus, workDate } from '../../../packages/shared/attendance';
 import type { Attendance, EmployeeHome } from '../../../packages/types';
 
 export const employeeShiftStatus = {
@@ -20,9 +21,12 @@ export function attendanceView(home: EmployeeHome, now: string) {
   const shifts = schedule.map(shift => {
     const row = byId.get(shift.id);
     const preceding = assignmentKey(shift.userId, shift.date);
-    const longBreak = flexibleBreakAfter(shift, byShift.get(preceding), row, byId.get(preceding))?.exceeded;
-    return { shift, row, longBreak, status: recordStatus(row, shift, now, home.assignments),
-      opens: new Date(checkInOpens(shift, byId.get(preceding))).toISOString() };
+    const before = byId.get(preceding);
+    const blocked = !row && blockedByBreak(shift, before, Date.parse(now));
+    const longBreak = blocked || flexibleBreakAfter(shift, byShift.get(preceding), row, before)?.exceeded;
+    const status = recordStatus(row, shift, now, home.assignments, before);
+    return { shift, row, status, breakWarning: longBreak ? breakWarning(before) : undefined,
+      opens: new Date(checkInOpens(shift, before)).toISOString() };
   });
   const current = shifts.find(item => item.shift.id === currentAssignment?.id);
   const next = shifts.find(item => item.status === 'scheduled' && item.opens > now);

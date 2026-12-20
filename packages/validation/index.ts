@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { employeePasswordMin, normalizePhone, passwordMax } from '../shared/accounts';
-import type { Shift } from '../types';
+import { policyBounds } from '../shared/attendance-policy';
+import type { AttendancePolicy, Shift } from '../types';
 export const id = z.string().regex(/^[A-Za-z0-9_~-]{1,210}$/);
 export const date = z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(value => {
   const instant = new Date(value + 'T00:00:00Z');
@@ -107,7 +108,17 @@ export const attendanceDeleteForm = z.object({ reason, expected: attendanceTimes
 export const decisionForm = z.object({ approve: z.boolean(), reason }).strict();
 export const leaveForm = z.object({ date, reason }).strict();
 export const leaveDecisionForm = decisionForm.extend({ expectedCreatedAt: z.iso.datetime({ precision: 3 }) }).strict();
+const minutes = ({ min, max }: { min: number; max: number }) => z.int().min(min).max(max);
+export const attendancePolicyForm = z.object({
+  earlyCheckInMinutes: minutes(policyBounds.earlyCheckInMinutes),
+  lateCheckOutMinutes: minutes(policyBounds.lateCheckOutMinutes),
+  breakMinutes: minutes(policyBounds.breakMinutes),
+  allowPendingCheckout: z.boolean(),
+  allowOverlongBreak: z.boolean(),
+}).strict() satisfies z.ZodType<AttendancePolicy>;
+
 export const settingsForm = z.union([
+  z.object({ attendancePolicy: attendancePolicyForm, expectedPolicy: attendancePolicyForm }).strict(),
   z.object({ workplaceName: text(), address: z.string().trim().max(240) }).strict(),
   z.object({ flexibleBreakEnabled: z.boolean() }).strict(),
 ]);
