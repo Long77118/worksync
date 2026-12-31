@@ -185,13 +185,22 @@ it('tổng hợp tháng từ chi tiết và giữ ngày giờ ca đêm qua thán
   expect(strFromU8(files['xl/workbook.xml'])).toContain('name="Chi tiết đối soát"');
   const summary = strFromU8(files['xl/worksheets/sheet1.xml']);
   expect(summary).toContain('<c r="F6" s="4"><v>0.5</v></c>');
+  expect(summary).toContain('Mã nhân viên');
   expect(summary).not.toContain('>u2<');
   const detail = strFromU8(files['xl/worksheets/sheet2.xml']);
-  expect(detail).toContain('<c r="L6"/>');
+  expect(detail).not.toContain('Mã nhân viên');
+  expect(detail).not.toContain('Mã ca');
+  expect(detail).not.toContain('>u1<');
+  expect(detail).not.toContain(night.id);
+  expect(detail).toContain('<autoFilter ref="A5:Q9"/>');
+  expect(detail).toMatch(/r="B9"[^>]*><is><t[^>]*>Cùng tên</);
+  expect(detail).toContain('<c r="D9"><v>2</v></c>');
+  expect(detail).toContain('<c r="J6"/>');
+  expect(detail).toContain('<c r="J9"><v>480</v></c>');
   expect(detail).toContain('Nghỉ đã duyệt');
   expect(detail).toContain('Đã điều chỉnh');
   const time = (cell: string) => Number(detail.match(new RegExp('r="' + cell + '" s="3"><v>([0-9.]+)'))?.[1]);
-  expect(Math.floor(time('K9')) - Math.floor(time('J9'))).toBe(1);
+  expect(Math.floor(time('I9')) - Math.floor(time('H9'))).toBe(1);
 });
 
 it('cộng riêng giờ từng ca, đánh dấu vượt 120 phút và xuất thời gian nghỉ vào Excel', () => {
@@ -214,6 +223,7 @@ it('cộng riêng giờ từng ca, đánh dấu vượt 120 phút và xuất th�
   expect(report.pendingRows).toMatchObject([{ id: middle.id, breakMinutes: 150, worked: 160, late: 0 }]);
   const detail = strFromU8(unzipSync(monthlyWorkbook(report))['xl/worksheets/sheet2.xml']);
   expect(detail).toContain('Nghỉ giữa ca quá 120 phút');
+  expect(detail).toContain('<c r="Q7"><v>150</v></c>');
   const custom = { ...first, policy: { ...defaultAttendancePolicy, breakMinutes: 90 } };
   const updated = reconcileMonth({
     month: '2026-11', generatedAt: '2026-12-01T00:00:00.000Z',
@@ -221,6 +231,5 @@ it('cộng riêng giờ từng ca, đánh dấu vượt 120 phút và xuất th�
   }, { team: '', employeeId: '' });
   expect(updated.pendingRows).toMatchObject([{ id: middle.id, breakMinutes: 100, worked: 210 }]);
   expect(strFromU8(unzipSync(monthlyWorkbook(updated))['xl/worksheets/sheet2.xml'])).toContain('Nghỉ giữa ca quá 90 phút');
-  expect(detail).toContain('<c r="S7"><v>150</v></c>');
 });
 
