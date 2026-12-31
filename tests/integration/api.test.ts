@@ -206,6 +206,27 @@ describe('Xác thực và phân quyền API', () => {
   });
 });
 describe('Bảng công tháng', () => {
+  it('chỉ quản trị sửa chức vụ, giữ dữ liệu thiết bị và tương thích với biểu mẫu cũ', async () => {
+    const edit = { name: employee.name, team: employee.team, enabled: true };
+    const update = (data: typeof edit & { jobTitle?: string }, as: 'emp' | 'adm' = 'adm') =>
+      api('/admin/employees/emp', { method: 'PUT', as, data });
+    const titled = { ...edit, jobTitle: '  Quản lý kho  ' };
+    expect((await update(titled, 'emp')).status).toBe(403);
+    expect((await update({ ...edit, jobTitle: 'a'.repeat(101) })).status).toBe(400);
+    expect((await update(titled)).status).toBe(200);
+    const expected = { id: employee.id, team: employee.team, jobTitle: 'Quản lý kho' };
+    expect(await (await update(edit)).json()).toMatchObject(expected);
+    expect(await db.get('users/emp')).toMatchObject({ ...expected, activeDeviceId: 'dev', role: 'employee' });
+    expect(await (await api('/session')).json()).toMatchObject({ user: expected });
+    const snapshot = await api('/admin/snapshot?from=' + day + '&to=' + day, { as: 'adm' });
+    expect(await snapshot.json()).toMatchObject({ staff: [expected] });
+    const month = await api('/admin/timesheet/month?month=2026-11', { as: 'adm' });
+    expect(await month.json()).toMatchObject({ staff: [expected] });
+    expect(changeAccount).not.toHaveBeenCalled();
+    expect(await (await update({ ...edit, jobTitle: ' ' })).json()).toMatchObject({ jobTitle: '' });
+    expect(await db.get('users/emp')).toMatchObject({ ...employee, jobTitle: '' });
+  });
+
   it('chỉ cho quản trị đọc cả kỳ, gồm ca đêm cuối tháng, đơn nghỉ và điều chỉnh chờ duyệt', async () => {
     const path = '/admin/timesheet/month?month=2026-11';
     expect((await api(path)).status).toBe(403);
@@ -239,10 +260,10 @@ describe('Cấp tài khoản nhân viên bằng số điện thoại', () => {
     expect((await api('/admin/employees', { data: draft })).status).toBe(403);
     expect((await api('/admin/employees', { as: 'adm', data: { ...draft, password: 'abcdef' } })).status).toBe(400);
     expect(createAccount).not.toHaveBeenCalled();
-    const created = await api('/admin/employees', { as: 'adm', data: draft });
+    const created = await api('/admin/employees', { as: 'adm', data: { ...draft, jobTitle: 'Thu ngân' } });
     expect(created.status).toBe(201);
     const user = await created.json() as User;
-    expect(user).toMatchObject({ phone: '+84912345678', role: 'employee', enabled: true });
+    expect(user).toMatchObject({ phone: '+84912345678', role: 'employee', enabled: true, jobTitle: 'Thu ngân' });
     expect(user).not.toHaveProperty('email');
     expect(await db.get('users/' + user.id)).not.toHaveProperty('password');
     expect(createAccount).toHaveBeenCalledExactlyOnceWith(env, expect.objectContaining({ id: user.id }), await employeeAuthEmail(user.phone!), draft.password);

@@ -24,8 +24,8 @@ const shiftPath = (id: string) => 'shifts/' + id;
 const assignmentPath = (id: string) => 'shiftAssignments/' + id;
 const requestPath = (id: string) => 'attendanceRequests/' + id;
 const devicePath = (id: string) => 'devices/' + id;
-const publicUser = ({ id, name, email, phone, role, enabled, team, createdAt, deletionRequestedAt, deletedAt }: User): User =>
-  ({ id, name, email: deletedAt ? undefined : email, phone: deletedAt ? undefined : phone, role, enabled, team, createdAt, deletionRequestedAt, deletedAt });
+const publicUser = ({ id, name, email, phone, role, enabled, team, jobTitle, createdAt, deletionRequestedAt, deletedAt }: User): User =>
+  ({ id, name, email: deletedAt ? undefined : email, phone: deletedAt ? undefined : phone, role, enabled, team, jobTitle, createdAt, deletionRequestedAt, deletedAt });
 
 const networkHistoryFor = (db: Database, action: string) =>
   db.query<Audit>('auditLogs', { filters: [eq('action', action)], order: { field: 'at', descending: true }, limit: 100 });
@@ -81,7 +81,7 @@ export async function monthlyTimesheet(db: Database, month: string): Promise<Mon
   ]);
   return {
     month, generatedAt, ...work,
-    staff: users.map(({ id, name, team, createdAt, deletedAt }) => ({ id, name, team, createdAt, deletedAt })),
+    staff: users.map(({ id, name, team, jobTitle, createdAt, deletedAt }) => ({ id, name, team, jobTitle, createdAt, deletedAt })),
     pendingAdjustments: requests.filter(row => row.status === 'pending').map(({ id, userId, date }) => ({ id, userId, date })),
     approvedLeave: leaves.filter(row => row.status === 'approved').map(({ userId, date }) => ({ userId, date })),
   };
@@ -104,7 +104,7 @@ export async function addEmployee(env: Env, db: Database, actor: Actor, input: z
       throw conflict('Số điện thoại đã có trong WorkSync.');
     }
     if (old) return old;
-    const row: User = { id, name: input.name, team: input.team, phone: input.phone,
+    const row: User = { id, name: input.name, team: input.team, jobTitle: input.jobTitle, phone: input.phone,
       enabled: false, role: 'employee', provisioning: true, createdAt: iso() };
     tx.set(userPath(id), row, true);
     audit(tx, actor.user.id, 'employee.provisioning', id);
@@ -150,7 +150,7 @@ export async function updateEmployee(env: Env, db: Database, actor: Actor, uid: 
     if (row.accountOp && row.pendingEnabled !== input.enabled) throw conflict('Cần hoàn tất thay đổi trạng thái đang chờ trước.');
     if (row.accountOp) return row;
     const changed = row.enabled !== input.enabled;
-    const next = { ...row, name: input.name, team: input.team,
+    const next = { ...row, name: input.name, team: input.team, jobTitle: input.jobTitle ?? row.jobTitle,
       enabled: changed ? false : row.enabled, pendingEnabled: changed ? input.enabled : undefined,
       accountOp: changed ? crypto.randomUUID() : undefined,
       validAfter: changed && !input.enabled ? Math.floor(Date.now() / 1000) + 1 : row.validAfter,
@@ -169,7 +169,8 @@ export async function updateEmployee(env: Env, db: Database, actor: Actor, uid: 
     await currentActor(tx, actor, true);
     const latest = must(await tx.get<EmployeeState>(userPath(uid)));
     if (latest.accountOp !== staged.accountOp) return publicUser(latest);
-    const next = { ...latest, name: input.name, team: input.team, enabled: input.enabled, pendingEnabled: undefined, accountOp: undefined };
+    const next = { ...latest, name: input.name, team: input.team, jobTitle: input.jobTitle ?? latest.jobTitle,
+      enabled: input.enabled, pendingEnabled: undefined, accountOp: undefined };
     tx.set(userPath(uid), next);
     audit(tx, actor.user.id, input.enabled ? 'employee.enabled' : 'employee.disabled', uid);
     return publicUser(next);

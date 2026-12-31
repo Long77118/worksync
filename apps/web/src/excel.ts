@@ -2,29 +2,24 @@ import { strToU8, zipSync } from 'fflate';
 import { assignmentKey } from '../../../packages/shared/attendance';
 import type { Assignment, Attendance } from '../../../packages/types';
 import type { ReconciledMonth } from './timesheet-report';
+import { calendarSheet } from './excel-calendar';
+import { cellXml, columnName, columnWidths, spreadsheet, styles } from './excel-format';
 import { shiftLabel } from './ui';
 
-const spreadsheet = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const pkg = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const declaration = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 const labels = ['Ngày công', 'Nhân viên', 'Ca làm', 'Giờ vào (VN)', 'Giờ ra (VN)', 'Phút làm', 'Phút trễ', 'Phút về sớm',
   'Phút tăng ca', 'Trạng thái', 'Tổng phút các ca trong file'];
-const xmlText = (value: string) => Array.from(value).filter(ch => {
-  const code = ch.codePointAt(0) ?? 0;
-  return code === 9 || code === 10 || code === 13 || (code >= 32 && code < 0xd800)
-    || (code >= 0xe000 && code <= 0xfffd) || code >= 0x10000;
-}).join('').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-
-type Cell = string | number | undefined | { value: number; style: 2 | 3 | 4 };
+type Cell = string | number | undefined | { value: number; style: 'date' | 'time' | 'hours' };
 interface Sheet {
   name: string; labels: string[]; rows: Cell[][]; widths: number[]; metadata?: Cell[][]; frozenColumns?: number;
 }
 const dateSerial = (date: string) => Date.parse(date + 'T00:00:00Z') / 86_400_000 + 25_569;
-const dateCell = (date: string): Cell => ({ value: dateSerial(date), style: 2 });
+const dateCell = (date: string): Cell => ({ value: dateSerial(date), style: 'date' });
 const timeCell = (instant?: string | null): Cell => instant
-  ? { value: (Date.parse(instant) + 7 * 3_600_000) / 86_400_000 + 25_569, style: 3 } : undefined;
-const hoursCell = (minutes: number): Cell => ({ value: minutes / 1440, style: 4 });
+  ? { value: (Date.parse(instant) + 7 * 3_600_000) / 86_400_000 + 25_569, style: 'time' } : undefined;
+const hoursCell = (minutes: number): Cell => ({ value: minutes / 1440, style: 'hours' });
 
 export function timesheetRows(shifts: { shift: Assignment; status: string }[], records: Attendance[], employeeName: (uid: string) => string) {
   const byId = new Map(records.map(row => [row.assignmentId, row]));
@@ -47,43 +42,32 @@ export function timesheetRows(shifts: { shift: Assignment; status: string }[], r
   });
 }
 
-const styles = '<styleSheet xmlns="' + spreadsheet + '"><numFmts count="3"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/>' +
-  '<numFmt numFmtId="165" formatCode="dd/mm/yyyy hh:mm"/><numFmt numFmtId="166" formatCode="[h]:mm"/></numFmts>' +
-  '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/>' +
-  '<name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill>' +
-  '<fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF353287"/>' +
-  '<bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
-  '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5">' +
-  '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>' +
-  [164, 165, 166].map(id => '<xf numFmtId="' + id + '" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>').join('') +
-  '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+interface WorkbookSheet { name: string; xml: string; repeatRows?: number }
 
-function worksheet(sheet: Sheet) {
+function worksheet(sheet: Sheet): WorkbookSheet {
   const metadata = sheet.metadata ?? [];
   const header = metadata.length + 1;
   const end = header + sheet.rows.length;
-  const lastColumn = String.fromCharCode(64 + sheet.labels.length);
+  const lastColumn = columnName(sheet.labels.length - 1);
   const data = [...metadata, sheet.labels, ...sheet.rows].map((values, index) => {
     const row = index + 1;
-    const cells = values.map((value, c) => {
-      const cell = ' r="' + String.fromCharCode(65 + c) + row + '"';
-      if (value === undefined) return '<c' + cell + '/>';
-      if (typeof value === 'object') return '<c' + cell + ' s="' + value.style + '"><v>' + value.value + '</v></c>';
-      if (typeof value === 'number' && Number.isFinite(value)) return '<c' + cell + '><v>' + value + '</v></c>';
-      return '<c' + cell + ' t="inlineStr"' + (row === header ? ' s="1"' : '') + '><is><t xml:space="preserve">' +
-        xmlText(String(value)) + '</t></is></c>';
-    }).join('');
+    const cells = values.map((value, c) => typeof value === 'object'
+      ? cellXml(c, row, value.value, value.style)
+      : cellXml(c, row, value, row === header ? 'header' : 'normal')).join('');
     return '<row r="' + row + '">' + cells + '</row>';
   }).join('');
   const frozen = sheet.frozenColumns ?? 0;
-  const columns = sheet.widths.map((width, idx) => '<col min="' + (idx + 1) + '" max="' + (idx + 1) + '" width="' + width + '" customWidth="1"/>').join('');
-  return '<worksheet xmlns="' + spreadsheet + '"><sheetViews><sheetView workbookViewId="0"><pane ' +
-    (frozen ? 'xSplit="' + frozen + '" ' : '') + 'ySplit="' + header + '" topLeftCell="' + String.fromCharCode(65 + frozen) + (header + 1) +
+  const columns = columnWidths(sheet.widths);
+  const xml = '<worksheet xmlns="' + spreadsheet + '"><sheetViews><sheetView workbookViewId="0"><pane ' +
+    (frozen ? 'xSplit="' + frozen + '" ' : '') + 'ySplit="' + header + '" topLeftCell="' + columnName(frozen) + (header + 1) +
     '" activePane="' + (frozen ? 'bottomRight' : 'bottomLeft') + '" state="frozen"/></sheetView></sheetViews><cols>' + columns +
     '</cols><sheetData>' + data + '</sheetData><autoFilter ref="A' + header + ':' + lastColumn + end + '"/></worksheet>';
+  return { name: sheet.name, xml };
 }
 
-function packageSheets(sheets: Sheet[]) {
+function packageSheets(sheets: WorkbookSheet[]) {
+  const titles = sheets.map(({ name, repeatRows }, index) => repeatRows
+    ? `<definedName name="_xlnm.Print_Titles" localSheetId="${index}">'${name}'!$1:$${repeatRows}</definedName>` : '').join('');
   const files: Record<string, string> = {
     '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
       '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
@@ -93,18 +77,18 @@ function packageSheets(sheets: Sheet[]) {
     '_rels/.rels': '<Relationships xmlns="' + pkg + '"><Relationship Id="rId1" Type="' + rel + '/officeDocument" Target="xl/workbook.xml"/></Relationships>',
     'xl/workbook.xml': '<workbook xmlns="' + spreadsheet + '" xmlns:r="' + rel + '"><bookViews><workbookView/></bookViews><sheets>' +
       sheets.map(({ name }, idx) => '<sheet name="' + name + '" sheetId="' + (idx + 1) + '" r:id="rId' + (idx + 1) + '"/>').join('') +
-      '</sheets></workbook>',
+      '</sheets>' + (titles ? '<definedNames>' + titles + '</definedNames>' : '') + '</workbook>',
     'xl/_rels/workbook.xml.rels': '<Relationships xmlns="' + pkg + '">' +
       sheets.map((_, idx) => '<Relationship Id="rId' + (idx + 1) + '" Type="' + rel + '/worksheet" Target="worksheets/sheet' + (idx + 1) + '.xml"/>').join('') +
       '<Relationship Id="rId' + (sheets.length + 1) + '" Type="' + rel + '/styles" Target="styles.xml"/></Relationships>',
     'xl/styles.xml': styles,
   };
-  sheets.forEach((sheet, idx) => { files['xl/worksheets/sheet' + (idx + 1) + '.xml'] = worksheet(sheet); });
+  sheets.forEach((sheet, idx) => { files['xl/worksheets/sheet' + (idx + 1) + '.xml'] = sheet.xml; });
   return zipSync(Object.fromEntries(Object.entries(files).map(([name, contents]) => [name, strToU8(declaration + contents)])));
 }
 
 export function workbook(rows: Cell[][]) {
-  return packageSheets([{ name: 'Bảng công', labels, rows, widths: [15, 28, 27, 21, 21, 13, 13, 15, 16, 24, 30] }]);
+  return packageSheets([worksheet({ name: 'Bảng công', labels, rows, widths: [15, 28, 27, 21, 21, 13, 13, 15, 16, 24, 30] })]);
 }
 
 export function monthlyWorkbook(report: ReconciledMonth) {
@@ -135,7 +119,7 @@ export function monthlyWorkbook(report: ReconciledMonth) {
         row.worked, row.late, row.early, row.overtime, row.status, row.adjustment, row.flagged ? 'Có' : '', row.breakMinutes];
     }),
   };
-  return packageSheets([summary, detail]);
+  return packageSheets([worksheet(summary), worksheet(detail), calendarSheet(report)]);
 }
 
 export function saveWorkbook(bytes: Uint8Array, filename: string) {

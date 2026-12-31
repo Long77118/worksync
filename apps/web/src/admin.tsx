@@ -32,13 +32,14 @@ function EmployeeList({ client, data, open }: Props) {
     submit: u ? 'Lưu thay đổi' : 'Tạo tài khoản',
     fields: [
       textField('name', 'Họ và tên', u?.name), textField('team', 'Bộ phận', u?.team),
+      { ...textField('jobTitle', 'Chức vụ (tùy chọn)', u?.jobTitle), required: false, placeholder: 'Ví dụ Quản lý kho' },
       ...(u ? [{ name: 'enabled', label: 'Tài khoản đang hoạt động', type: 'checkbox', value: u.enabled }]
         : [{ name: 'phone', label: 'Số điện thoại', type: 'tel', placeholder: '0912345678 hoặc +84912345678', maxLength: 40 },
           { name: 'password', label: 'Mật khẩu ban đầu', type: 'password', minLength: employeePasswordMin, maxLength: passwordMax,
             placeholder: 'Tối thiểu ' + employeePasswordMin + ' ký tự' }]),
     ],
     run: async form => {
-      const base = { name: asText(form, 'name'), team: asText(form, 'team') };
+      const base = { name: asText(form, 'name'), team: asText(form, 'team'), jobTitle: asText(form, 'jobTitle').trim() };
       if (u) await client.call('/admin/employees/' + u.id, 'PUT', { ...base, enabled: form.has('enabled') });
       else {
         const phone = normalizePhone(asText(form, 'phone'));
@@ -81,13 +82,13 @@ function EmployeeList({ client, data, open }: Props) {
   const phoneSearch = normalizePhone(search);
   const staff = data.staff.filter(u => !u.deletedAt);
   const filtered = staff.filter(u => (phoneSearch !== null && u.phone === phoneSearch)
-    || [u.name, u.phone, u.email, u.team].join(' ').toLocaleLowerCase('vi').includes(search));
+    || [u.name, u.phone, u.email, u.team, u.jobTitle].join(' ').toLocaleLowerCase('vi').includes(search));
   return <>
     <PageTitle title="Nhân viên" subtitle="Quản lý tài khoản và quyền truy cập của nhân viên."><button className="button primary" onClick={() => change()}><Plus size={17} /> Thêm nhân viên</button></PageTitle>
     <EditSection title="Danh sách nhân viên" subtitle={staff.length + ' tài khoản'}
       action={<label className="search"><Search size={17} /><input aria-label="Tìm nhân viên" placeholder="Tìm nhân viên" value={query} onChange={e => setQuery(e.target.value)} /></label>}>
-      <Table mobileCards headers={['Họ và tên', 'Tài khoản', 'Trạng thái', 'Ngày tạo', 'Thao tác']} rows={filtered.map((u, i) => ({
-        key: u.id, cells: [<Person user={u} fallback={u.name} index={i} />, u.phone ?? u.email ?? '—',
+      <Table mobileCards headers={['Họ và tên', 'Chức vụ', 'Tài khoản', 'Trạng thái', 'Ngày tạo', 'Thao tác']} rows={filtered.map((u, i) => ({
+        key: u.id, cells: [<Person user={u} fallback={u.name} index={i} />, u.jobTitle || '—', u.phone ?? u.email ?? '—',
           <Badge tone={u.deletionRequestedAt ? 'amber' : u.enabled ? 'green' : 'gray'}>
             {u.deletionRequestedAt ? 'Đang xóa' : u.enabled ? 'Hoạt động' : 'Vô hiệu hóa'}</Badge>,
           dd(u.createdAt), <div className="inline-actions">

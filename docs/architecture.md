@@ -22,7 +22,7 @@ Tổng giờ dùng các lượt đã đóng và tính từ giờ muộn hơn gi�
 
 | Collection | Khóa | Trường chính |
 | --- | --- | --- |
-| users | UID Firebase | id, name, email, role, team, enabled, activeDeviceId, pendingDeviceId, validAfter, provisioning |
+| users | UID Firebase | id, name, email, role, team, jobTitle (tùy chọn), enabled, activeDeviceId, pendingDeviceId, validAfter, provisioning |
 | devices | UUID | userId, state, label, secretHash, fingerprintHash, fingerprintUntil, credentialKey, credentialType, backedUp, collision |
 | webauthnCredentials | SHA-256 của credential ID | userId, deviceId, credentialId, publicKey, counter |
 | authChallenges | UUID | userId, kind, value, expiresAt, deviceId, assignmentId, usedAt, assertionHash, result |

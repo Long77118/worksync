@@ -7,7 +7,7 @@ export interface PasswordResetResult {
 }
 
 export interface User {
-  id: string; name: string; email?: string; phone?: string; role: Role; enabled: boolean; team: string;
+  id: string; name: string; email?: string; phone?: string; role: Role; enabled: boolean; team: string; jobTitle?: string;
   createdAt: string; activeDeviceId?: string; pendingDeviceId?: string; validAfter?: number;
   provisioning?: boolean; deletionRequestedAt?: string; deletedAt?: string;
 }
@@ -135,7 +135,7 @@ export interface AdminSnapshot extends Dashboard {
 export interface MonthlyTimesheet {
   month: string;
   generatedAt: string;
-  staff: Pick<User, 'id' | 'name' | 'team' | 'createdAt' | 'deletedAt'>[];
+  staff: Pick<User, 'id' | 'name' | 'team' | 'jobTitle' | 'createdAt' | 'deletedAt'>[];
   assignments: Assignment[];
   records: Attendance[];
   pendingAdjustments: Pick<AttendanceRequest, 'id' | 'userId' | 'date'>[];

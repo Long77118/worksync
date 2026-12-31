@@ -8,7 +8,7 @@ import { checkedRotationPreview, legacyRotationIssue, lockedRotationIssue, manua
 import type {
   AdminSnapshot, Assignment, Attendance, AttendanceRequest, Audit, DeviceRequest, DeviceView, LeaveRequest, MonthlyTimesheet, Network, NetworkPageData, Role, ScheduleConfig, Session, Shift, ShiftRotation, User,
 } from '../../../packages/types';
-import { employeeAdjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, rescheduleForm, rotationSaveForm, scheduleConfig, settingsForm, shiftForm } from '../../../packages/validation';
+import { employeeAdjustmentForm, adminAdjustmentForm, assignmentForm, attendanceDeleteForm, employeeForm, employeePasswordReset, employeeUpdate, leaveDecisionForm, leaveForm, networkForm, networkIpUpdate, rescheduleForm, rotationSaveForm, scheduleConfig, settingsForm, shiftForm } from '../../../packages/validation';
 import type { Call, Client } from './client';
 import { UIError } from './client';
 import { demoNotifications } from './notification-demo';
@@ -21,7 +21,7 @@ const createId = () => crypto.randomUUID();
 const samplePhone = (index: number) => '+1202555' + String(101 + index).padStart(4, '0');
 const admin: User = { id: 'demo-admin', name: 'Trần Minh', email: 'admin@example.test', team: 'Vận hành', role: 'admin', enabled: true, createdAt: now() };
 const people = [
-  ['Nguyễn Hà Linh', 'Vận hành'], ['Lê Anh Tuấn', 'Bán hàng'], ['Phạm Thảo Vy', 'Kho vận'], ['Trần Hoàng Nam', 'Bán hàng'],
+  ['Nguyễn Hà Linh', 'Vận hành', 'Trưởng ca'], ['Lê Anh Tuấn', 'Bán hàng', 'Thu ngân'], ['Phạm Thảo Vy', 'Kho vận', 'Quản lý kho'], ['Trần Hoàng Nam', 'Bán hàng'],
   ['Vũ Ngọc Mai', 'Vận hành'], ['Đặng Hữu Phúc', 'Kho vận'], ['Ngô Lan Anh', 'Bán hàng'], ['Đỗ Quốc Bảo', 'Vận hành'],
   ['Hồ Bảo Ngọc', 'Vận hành'], ['Bùi Minh Quân', 'Kho vận'], ['Phan Thùy Dương', 'Bán hàng'], ['Lý Đức Anh', 'Kho vận'],
   ['Trịnh Quỳnh Chi', 'Vận hành'], ['Lâm Gia Huy', 'Bán hàng'], ['Võ Khánh An', 'Vận hành'], ['Hoàng Tú Anh', 'Bán hàng'],
@@ -36,8 +36,8 @@ const shifts: Shift[] = [
 ];
 
 function seed(): AdminSnapshot {
-  const staff = people.map(([name, team], i): User => ({
-    id: 'emp' + (i + 1), name, team, phone: samplePhone(i),
+  const staff = people.map(([name, team, jobTitle], i): User => ({
+    id: 'emp' + (i + 1), name, team, jobTitle, phone: samplePhone(i),
     role: 'employee', enabled: true, createdAt: instant('2026-11-01', '08:00'),
   }));
   const assignments: Assignment[] = [];
@@ -305,7 +305,7 @@ export function demoClient(): Client {
       const generatedAt = now();
       const schedule = applyDailyPolicies(data.assignments, data.attendance, data.settings.attendancePolicy);
       const result: MonthlyTimesheet = {
-        month, generatedAt, staff: data.staff.map(({ id, name, team, createdAt, deletedAt }) => ({ id, name, team, createdAt, deletedAt })),
+        month, generatedAt, staff: data.staff.map(({ id, name, team, jobTitle, createdAt, deletedAt }) => ({ id, name, team, jobTitle, createdAt, deletedAt })),
         assignments: schedule.filter(within),
         records: recordsWithMissingOut(data.attendance.filter(within), schedule, generatedAt),
         pendingAdjustments: data.attendanceRequests.filter(row => within(row) && row.status === 'pending').map(({ id, userId, date }) => ({ id, userId, date })),
@@ -404,14 +404,16 @@ export function demoClient(): Client {
           return { ok: true } as T;
         }
         if (target.deletedAt) throw new UIError('Không thể chỉnh sửa tài khoản này tại đây.');
-        Object.assign(target, input);
+        const parsed = employeeUpdate.safeParse(input);
+        if (!parsed.success) throw new UIError('Kiểm tra lại thông tin nhân viên.');
+        Object.assign(target, parsed.data);
       }
       else {
         const parsed = employeeForm.safeParse(input);
         if (!parsed.success) throw new UIError('Kiểm tra số điện thoại và nhập mật khẩu tối thiểu 7 ký tự.');
-        const { name, phone, team } = parsed.data;
+        const { name, phone, team, jobTitle } = parsed.data;
         if (data.staff.some(u => u.phone === phone)) throw new UIError('Số điện thoại đã có trong WorkSync.');
-        data.staff.push({ id: createId(), name, phone, team, createdAt: now(), role: 'employee', enabled: true });
+        data.staff.push({ id: createId(), name, phone, team, jobTitle, createdAt: now(), role: 'employee', enabled: true });
       }
     } else if (collection === 'devices' && operation === 'revoke') {
       const target = data.devices.find(x => x.id === id);

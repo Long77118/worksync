@@ -64,7 +64,7 @@ export async function session(db: Reader, user: User, binding: Proof | null, sou
     : 'device_required';
   const network = matchNetwork(source, networks);
   return {
-    user: { id: user.id, email: user.email, phone: user.phone, name: user.name, team: user.team, role: user.role, enabled: true, createdAt: user.createdAt },
+    user: { id: user.id, email: user.email, phone: user.phone, name: user.name, team: user.team, jobTitle: user.jobTitle, role: user.role, enabled: true, createdAt: user.createdAt },
     now, device: known ? deviceView(known) : null, deviceAccess: access,
     hasApprovedDevice: Boolean(user.activeDeviceId), hasPendingDevice: Boolean(user.pendingDeviceId),
     networkAllowed: Boolean(network), networkName: network?.name ?? null,

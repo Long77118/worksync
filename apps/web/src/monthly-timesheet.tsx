@@ -69,6 +69,7 @@ export function MonthlyTimesheetExport({ client, now, staff, notify }: {
           key: row.id, cells: [dd(row.date), report.staff.get(row.userId)?.name ?? row.userId, row.name || row.id, row.status, row.adjustment || '—'],
         }))} />
       </details>}
+      <p>File Excel gồm Tổng hợp tháng, Chi tiết đối soát và Bảng chấm công theo ngày.</p>
       <button type="button" className="button primary" disabled={downloading || !report.employees.length} onClick={() => void download()}>
         <Download size={17} />{downloading ? 'Đang xuất…' : report.activePeriod || report.pendingRows.length ? 'Tải bản đối soát Excel' : 'Xuất bảng công tháng'}
       </button>

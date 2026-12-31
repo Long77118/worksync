@@ -476,7 +476,9 @@ function Profile({ session, client, open, notify, theme, setTheme }: Props) {
     <PageTitle title="Hồ sơ cá nhân" subtitle="Quản lý tài khoản và giao diện." />
     <section className="card employee-card profile-card"><div className="profile-user">
       <Avatar name={session.user.name} /><div><h2>{session.user.name}</h2><p>{session.user.phone ?? session.user.email}</p></div></div>
-      <dl className="details"><dt>Bộ phận</dt><dd>{session.user.team}</dd><dt>Vai trò</dt><dd>{session.user.role === 'admin' ? 'Quản trị viên' : 'Nhân viên'}</dd>
+      <dl className="details"><dt>Bộ phận</dt><dd>{session.user.team}</dd>
+        {session.user.jobTitle && <><dt>Chức vụ</dt><dd>{session.user.jobTitle}</dd></>}
+        <dt>Vai trò</dt><dd>{session.user.role === 'admin' ? 'Quản trị viên' : 'Nhân viên'}</dd>
         <dt>Giao diện</dt><dd><select aria-label="Giao diện" value={theme} onChange={e => setTheme(e.target.value)}><option value="system">Theo thiết bị</option><option value="light">Sáng</option><option value="dark">Tối</option></select></dd></dl>
       <div className="profile-actions">{!client.demo && <button className="button" onClick={change}>Đổi mật khẩu</button>}
         <button className="button" onClick={() => void client.signOut().catch(error => notify(errorText(error), true))}><LogOut size={16} /> Đăng xuất</button></div>

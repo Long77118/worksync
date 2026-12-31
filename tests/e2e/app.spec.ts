@@ -185,6 +185,7 @@ test('quản trị: tạo, đặt lại mật khẩu và xóa tài khoản số 
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Họ và tên').fill('Nhân viên điện thoại');
   await dialog.getByLabel('Bộ phận').fill('Vận hành');
+  await dialog.getByLabel('Chức vụ').fill('Thu ngân');
   await dialog.getByLabel('Số điện thoại').fill('+1 202 555 0199');
   const password = dialog.getByLabel('Mật khẩu ban đầu');
   await expect(password).toHaveAttribute('minlength', '7');
@@ -192,6 +193,15 @@ test('quản trị: tạo, đặt lại mật khẩu và xóa tài khoản số 
   await dialog.getByRole('button', { name: 'Tạo tài khoản' }).click();
   await expect(dialog).toBeHidden();
   const employee = page.getByRole('row', { name: /Nhân viên điện thoại.*\+12025550199/ });
+  await expect(employee).toContainText('Thu ngân');
+  await employee.getByRole('button', { name: 'Sửa Nhân viên điện thoại' }).click();
+  await expect(dialog.getByLabel('Chức vụ')).toHaveValue('Thu ngân');
+  await dialog.getByLabel('Chức vụ').fill('Thủ kho');
+  await dialog.getByRole('button', { name: 'Lưu thay đổi' }).click();
+  await expect(dialog).toBeHidden();
+  await page.getByLabel('Tìm nhân viên').fill('Thủ kho');
+  await expect(employee).toContainText('Thủ kho');
+  await page.getByLabel('Tìm nhân viên').clear();
   await employee.getByRole('button', { name: 'Đặt lại mật khẩu' }).click();
   await dialog.getByLabel('Mật khẩu mới', { exact: true }).fill('Mật khẩu tạm 123');
   const confirmation = dialog.getByLabel('Nhập lại mật khẩu mới', { exact: true });
@@ -618,5 +628,13 @@ test('bảng công: lọc tháng và tải tệp XLSX', async ({ page, browserNa
   const monthlyDetail = strFromU8(monthly['xl/worksheets/sheet2.xml']);
   expect(monthlyDetail).toContain('Ca chiều');
   expect(monthlyDetail).not.toContain('Lê Anh Tuấn');
+  expect(Object.keys(monthly).filter(path => path.startsWith('xl/worksheets/'))).toHaveLength(3);
+  const calendar = strFromU8(monthly['xl/worksheets/sheet3.xml']);
+  expect(calendar).toContain('BẢNG CHẤM CÔNG THÁNG 11/2026');
+  expect(calendar).toContain('Trưởng ca');
+  expect(calendar).not.toContain('Lê Anh Tuấn');
+  expect(calendar).toMatch(/r="AC7"[^>]*><is><t[^>]*>X</);
+  expect(calendar).toMatch(/r="AD7"[^>]*><is><t[^>]*>!</);
+  expect(calendar).toMatch(/r="AG7" s="\d+"\/>/);
 });
 

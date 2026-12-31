@@ -87,3 +87,35 @@ export function reconcileMonth(data: MonthlyTimesheet, scope: TimesheetScope) {
 }
 
 export type ReconciledMonth = ReturnType<typeof reconcileMonth>;
+
+type DayMark = 'X' | 'P' | '!' | '';
+type MonthRow = ReconciledMonth['rows'][number];
+
+function dayMark(rows: MonthRow[]): DayMark {
+  if (rows.some(row => row.flagged)) return '!';
+  if (rows.some(row => row.kind === 'leave')) return 'P';
+  return rows.length > 0 && rows.every(row => row.complete) ? 'X' : '';
+}
+
+export function attendanceCalendar(report: ReconciledMonth) {
+  const today = workDate(report.generatedAt);
+  const byDay = new Map<string, MonthRow[]>();
+  for (const row of report.rows) {
+    if (row.date > today) continue;
+    const key = assignmentKey(row.userId, row.date);
+    const group = byDay.get(key) ?? [];
+    group.push(row);
+    byDay.set(key, group);
+  }
+  const days = Array.from({ length: Number(report.to.slice(-2)) }, (_, index) => {
+    const day = String(index + 1).padStart(2, '0');
+    const date = report.month + '-' + day;
+    const weekday = new Date(date + 'T00:00:00Z').getUTCDay();
+    return { date, day, weekday: weekday ? 'T' + (weekday + 1) : 'CN' };
+  });
+  const rows = report.employees.map(person => ({
+    name: person.name, jobTitle: person.jobTitle ?? '',
+    marks: days.map(({ date }) => dayMark(byDay.get(assignmentKey(person.id, date)) ?? [])),
+  }));
+  return { days, rows };
+}

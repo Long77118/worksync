@@ -26,6 +26,19 @@ Xem [chuyển dữ liệu staging sang D1](docs/staging.md#chuyển-staging-sang
 3. Khởi tạo quản trị viên bằng `npm run admin:init -- PROJECT_ID ADMIN_EMAIL "Tên quản trị viên"`.
 4. Sau khi triển khai, đăng nhập bằng quản trị viên, thêm mạng đầu tiên, tạo ca, tạo nhân viên và phân ca. Nhân viên đăng ký passkey, sau đó quản trị viên duyệt thiết bị.
 
+## Xuất bảng công cuối tháng
+
+Trong **Nhân viên**, quản trị viên có thể nhập hoặc xóa **Chức vụ** khi tạo và chỉnh sửa hồ sơ. Trường này độc lập với bộ phận và quyền đăng nhập. Hồ sơ cũ để trống. Khi xuất lại kỳ cũ, bảng dùng tên và chức vụ tại thời điểm rà soát.
+
+Trong **Bảng công → Bảng công cuối tháng**, chọn kỳ và phạm vi, bấm **Rà soát tháng** rồi tải Excel. Sau khi đổi hồ sơ hoặc duyệt điều chỉnh, bấm **Rà soát lại** để lấy dữ liệu mới. Bản xuất theo bộ lọc ca vẫn là tệp riêng.
+
+Trang **Bảng chấm công** dùng cùng danh sách với **Tổng hợp tháng**. Mỗi người có một ô cho mỗi ngày bắt đầu ca theo giờ Việt Nam.
+
+- **X** khi tất cả các ca đã đủ lượt vào và ra, không còn mục cần đối soát. Ký hiệu này không quy đổi thành ngày lương.
+- **P** khi đã duyệt nghỉ. Nếu có lượt chấm hoặc yêu cầu điều chỉnh trùng ngày nghỉ, bảng ưu tiên **!**.
+- **!** khi có mục cần đối soát, gồm cả ca đang làm, lượt thiếu, nghỉ giữa ca vượt hạn hoặc yêu cầu chờ duyệt. Xem **Chi tiết đối soát** để biết từng ca.
+- Ô trống cho ngày tương lai, ngày không có ca hay đơn nghỉ đã duyệt, hoặc còn ca chưa đến lượt và không có cảnh báo. Màu cam trên tiêu đề chỉ đánh dấu Chủ nhật.
+
 ## Chính sách chấm công
 
 Trong **Cài đặt → Chính sách chấm công**, chọn **Chỉnh chính sách**. Nút **Xem và khôi phục mặc định** mở lại các giá trị gốc để xem trước. Chỉ khi bấm **Lưu chính sách** thì cấu hình mới có hiệu lực.
